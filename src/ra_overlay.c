@@ -810,6 +810,14 @@ void ra_overlay_tick(const RaStatusSnapshot* status) {
     }
 
     recompui_open_context(s_ctx);
+    if (status->logged_in && s_active_tab == RA_TAB_ACHIEVEMENTS) {
+        s32 cur_filter = (s32)recompui_get_input_value_u32(s_filter_radio);
+        if (cur_filter >= 0 && cur_filter < RA_FILTER_COUNT && cur_filter != s_filter) {
+            s_filter = cur_filter;
+            s_page = 0;
+            s_dirty = 1;
+        }
+    }
     if (s_dirty) {
         s_dirty = 0;
         rebuild_overlay_ui_locked(status);
