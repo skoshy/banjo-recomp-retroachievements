@@ -1,0 +1,109 @@
+name: Build & Test BanjoRecomp RetroAchievements
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-extlib-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libcurl4-openssl-dev clang lld zip
+
+      - name: Configure & Build extlib
+        run: |
+          cmake -S extlib -B extlib/build -DCMAKE_BUILD_TYPE=Release
+          cmake --build extlib/build -j
+
+      - name: Run extlib tests
+        run: ctest --test-dir extlib/build --output-on-failure
+
+      - name: Build MIPS mod ELF
+        run: make
+
+      - name: Download RecompModTool & Package .nrm
+        run: |
+          curl -fsSL -o RecompModTool https://github.com/N64Recomp/N64Recomp/releases/download/mod-tool-release/RecompModTool
+          chmod +x RecompModTool
+          ./RecompModTool mod.toml build
+
+      - name: Upload Linux artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: bk-retroachievements-linux-x64
+          path: |
+            build/bk_retroachievements.nrm
+            extlib/build/bk_retroachievements_extlib.so
+
+  build-extlib-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Configure & Build universal extlib
+        run: |
+          cmake -S extlib -B extlib/build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+          cmake --build extlib/build -j
+
+      - name: Run extlib tests
+        run: ctest --test-dir extlib/build --output-on-failure
+
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: bk-retroachievements-macos-universal
+          path: extlib/build/bk_retroachievements_extlib.dylib
+
+  build-extlib-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Configure & Build extlib
+        run: |
+          cmake -S extlib -B extlib/build -A x64
+          cmake --build extlib/build --config Release -j
+
+      - name: Run extlib tests
+        run: ctest --test-dir extlib/build -C Release --output-on-failure
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: bk-retroachievements-windows-x64
+          path: extlib/build/Release/bk_retroachievements_extlib.dll
+
+  package-release:
+    needs: [ build-extlib-linux, build-extlib-macos, build-extlib-windows ]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+
+      - name: Bundle all platforms
+        run: |
+          mkdir -p release_bundle
+          cp dist/bk-retroachievements-linux-x64/* release_bundle/
+          cp dist/bk-retroachievements-macos-universal/* release_bundle/
+          cp dist/bk-retroachievements-windows-x64/* release_bundle/
+          (cd release_bundle && zip -r ../BanjoRecomp-RetroAchievements-v1.0.0.zip .)
+
+      - name: Upload combined release bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: BanjoRecomp-RetroAchievements-bundle
+          path: BanjoRecomp-RetroAchievements-v1.0.0.zip
