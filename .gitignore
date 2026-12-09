@@ -1,0 +1,16 @@
+build/
+extlib/build/
+recomp-test/
+.DS_Store
+*.nrm
+*.elf
+*.map
+*.o
+*.d
+*.dylib
+*.so
+*.dll
+*.lib
+*.exp
+*.pdb
+tools/

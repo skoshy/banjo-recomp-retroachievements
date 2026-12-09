@@ -1,0 +1,9 @@
+[submodule "BanjoRecompSyms"]
+	path = BanjoRecompSyms
+	url = https://github.com/BanjoRecomp/BanjoRecompSyms.git
+[submodule "bk-decomp"]
+	path = bk-decomp
+	url = https://gitlab.com/banjo.decomp/banjo-kazooie.git
+[submodule "thirdparty/rcheevos"]
+	path = thirdparty/rcheevos
+	url = https://github.com/RetroAchievements/rcheevos.git
