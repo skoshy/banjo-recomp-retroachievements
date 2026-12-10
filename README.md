@@ -2,6 +2,8 @@
 
 An extensive RetroAchievements integration mod for [**Banjo: Recompiled**](https://github.com/BanjoRecomp/BanjoRecomp), targeting the official [**Banjo-Kazooie** achievement set (#10210)](https://retroachievements.org/game/10210) in **Casual Mode**.
 
+> **Note:** This entire mod was created with AI assistance.
+
 ---
 
 ## RetroAchievements Policy Compliance
@@ -95,6 +97,8 @@ cd banjo-recomp-retroachievements
 # Build native extlib, run unit/integration tests, build mod.elf, and package .nrm (if RecompModTool is available)
 ./scripts/build.sh
 ```
+
+> **Note on `bk-decomp` submodule:** Clicking `bk-decomp` in GitHub's web UI returns a 404 because GitHub does not resolve non-GitHub submodule links in its file browser—`bk-decomp` is hosted on [GitLab](https://gitlab.com/banjo.decomp/banjo-kazooie). Cloning with `git clone --recursive` and CI builds fetch it normally.
 
 Or run steps individually:
 
