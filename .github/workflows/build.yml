@@ -3,6 +3,7 @@ name: Build & Test BanjoRecomp RetroAchievements
 on:
   push:
     branches: [ main, master ]
+    tags: [ 'v*' ]
   pull_request:
   workflow_dispatch:
 
@@ -89,6 +90,8 @@ jobs:
   package-release:
     needs: [ build-extlib-linux, build-extlib-macos, build-extlib-windows ]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
 
@@ -96,17 +99,68 @@ jobs:
         with:
           path: dist
 
-      - name: Bundle all platforms
+      - name: Determine release tag
+        id: meta
         run: |
-          mkdir -p release_bundle
-          cp LICENSE THIRD_PARTY_LICENSES.md release_bundle/
-          cp dist/bk-retroachievements-linux-x64/* release_bundle/
-          cp dist/bk-retroachievements-macos-universal/* release_bundle/
-          cp dist/bk-retroachievements-windows-x64/* release_bundle/
-          (cd release_bundle && zip -r ../BanjoRecomp-RetroAchievements-v1.0.0.zip .)
+          MOD_VER="$(sed -n 's/^version = "\(.*\)"/\1/p' mod.toml | head -n1)"
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            RELEASE_TAG="$GITHUB_REF_NAME"
+            if [[ "$RELEASE_TAG" != "v$MOD_VER" ]]; then
+              echo "::warning::Tag $RELEASE_TAG does not match mod.toml version v$MOD_VER"
+            fi
+          else
+            RELEASE_TAG="v${MOD_VER:-0.0.0}"
+          fi
+          echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
 
-      - name: Upload combined release bundle
+      - name: Bundle per-platform and combined release archives
+        env:
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          mkdir -p release_assets stage_win stage_mac stage_linux stage_all
+
+          for dir in stage_win stage_mac stage_linux stage_all; do
+            cp LICENSE THIRD_PARTY_LICENSES.md dist/bk-retroachievements-linux-x64/bk_retroachievements.nrm "$dir/"
+          done
+
+          cp dist/bk-retroachievements-windows-x64/bk_retroachievements_extlib.dll stage_win/
+          cp dist/bk-retroachievements-macos-universal/bk_retroachievements_extlib.dylib stage_mac/
+          cp dist/bk-retroachievements-linux-x64/bk_retroachievements_extlib.so stage_linux/
+
+          cp dist/bk-retroachievements-windows-x64/bk_retroachievements_extlib.dll \
+             dist/bk-retroachievements-macos-universal/bk_retroachievements_extlib.dylib \
+             dist/bk-retroachievements-linux-x64/bk_retroachievements_extlib.so \
+             stage_all/
+
+          (cd stage_win && zip -r "../release_assets/BanjoRecomp-RetroAchievements-${RELEASE_TAG}-windows-x64.zip" .)
+          (cd stage_mac && zip -r "../release_assets/BanjoRecomp-RetroAchievements-${RELEASE_TAG}-macos-universal.zip" .)
+          (cd stage_linux && zip -r "../release_assets/BanjoRecomp-RetroAchievements-${RELEASE_TAG}-linux-x64.zip" .)
+          (cd stage_all && zip -r "../release_assets/BanjoRecomp-RetroAchievements-${RELEASE_TAG}-all-platforms.zip" .)
+
+          (cd release_assets && sha256sum *.zip > SHA256SUMS.txt)
+          ls -lh release_assets/
+
+      - name: Upload release bundle artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: BanjoRecomp-RetroAchievements-bundle
-          path: BanjoRecomp-RetroAchievements-v1.0.0.zip
+          name: BanjoRecomp-RetroAchievements-release-assets
+          path: release_assets/*
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          PRERELEASE_FLAG=""
+          if [[ "$RELEASE_TAG" == *-* ]]; then
+            PRERELEASE_FLAG="--prerelease"
+          fi
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" release_assets/* --clobber
+          else
+            gh release create "$RELEASE_TAG" release_assets/* \
+              --title "Banjo-Kazooie: Recompiled — RetroAchievements ${RELEASE_TAG}" \
+              --generate-notes \
+              $PRERELEASE_FLAG
+          fi
