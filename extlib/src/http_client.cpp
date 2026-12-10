@@ -305,9 +305,10 @@ void HttpClient::enqueue(std::string url, std::string post_data,
     }
     req_queue_.push_back(PendingRequest{std::move(url), std::move(post_data),
                                         std::move(content_type),
-                                        std::move(callback), {}});
-  }
-  req_cv_.notify_one();
+    std::move(callback), {}
+  });
+}
+req_cv_.notify_one();
 }
 
 void HttpClient::enqueue_worker_task(WorkerTask task) {
@@ -383,7 +384,7 @@ void HttpClient::worker_loop() {
 
     std::string ua = get_user_agent();
     HttpResponse resp =
-        session.perform(req.url, req.post_data, req.content_type, ua);
+    session.perform(req.url, req.post_data, req.content_type, ua);
 
     {
       std::lock_guard<std::mutex> lk(done_mutex_);

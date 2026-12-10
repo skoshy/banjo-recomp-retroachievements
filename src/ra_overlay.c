@@ -579,468 +579,464 @@ static void rebuild_overlay_ui_locked(const RaStatusSnapshot *st) {
     ra_strcat_cap(buf, sizeof(buf), st->username);
     ra_strcat_cap(buf, sizeof(buf), "  •  Softcore Score: ");
     ra_append_u32(buf, sizeof(buf), st->user_score_softcore);
-      if (st->ledger_corrupted) {
-        ra_strcat_cap(buf, sizeof(buf), "  •  [LEDGER CORRUPTED]");
-      } else if (st->offline_active) {
-        ra_strcat_cap(buf, sizeof(buf), "  •  [OFFLINE");
-        if (st->pending_sync_count > 0) {
-          ra_strcat_cap(buf, sizeof(buf), " • ");
-          ra_append_u32(buf, sizeof(buf), st->pending_sync_count);
-          ra_strcat_cap(buf, sizeof(buf), " QUEUED");
-        }
-        ra_strcat_cap(buf, sizeof(buf), "]");
-      } else if (st->syncing) {
-        ra_strcat_cap(buf, sizeof(buf), "  •  [SYNCING • ");
+    if (st->ledger_corrupted) {
+      ra_strcat_cap(buf, sizeof(buf), "  •  [LEDGER CORRUPTED]");
+    } else if (st->offline_active) {
+      ra_strcat_cap(buf, sizeof(buf), "  •  [OFFLINE");
+      if (st->pending_sync_count > 0) {
+        ra_strcat_cap(buf, sizeof(buf), " • ");
         ra_append_u32(buf, sizeof(buf), st->pending_sync_count);
-        ra_strcat_cap(buf, sizeof(buf), " LEFT]");
-      } else if (st->pending_sync_count > 0) {
-        ra_strcat_cap(buf, sizeof(buf), "  •  [");
-        ra_append_u32(buf, sizeof(buf), st->pending_sync_count);
-        ra_strcat_cap(buf, sizeof(buf), " PENDING SYNC]");
-      } else if (st->disconnected) {
-        ra_strcat_cap(buf, sizeof(buf), "  •  [OFFLINE - QUEUED]");
+        ra_strcat_cap(buf, sizeof(buf), " QUEUED");
       }
-    } else if (st->logging_in) {
-      ra_strcpy_cap(buf, sizeof(buf), "Signing in to RetroAchievements...");
+      ra_strcat_cap(buf, sizeof(buf), "]");
+    } else if (st->syncing) {
+      ra_strcat_cap(buf, sizeof(buf), "  •  [SYNCING • ");
+      ra_append_u32(buf, sizeof(buf), st->pending_sync_count);
+      ra_strcat_cap(buf, sizeof(buf), " LEFT]");
+    } else if (st->pending_sync_count > 0) {
+      ra_strcat_cap(buf, sizeof(buf), "  •  [");
+      ra_append_u32(buf, sizeof(buf), st->pending_sync_count);
+      ra_strcat_cap(buf, sizeof(buf), " PENDING SYNC]");
+    } else if (st->disconnected) {
+      ra_strcat_cap(buf, sizeof(buf), "  •  [OFFLINE - QUEUED]");
+    }
+  } else if (st->logging_in) {
+    ra_strcpy_cap(buf, sizeof(buf), "Signing in to RetroAchievements...");
+  } else {
+    ra_strcpy_cap(
+        buf, sizeof(buf),
+        "Not signed in  •  Open Account tab or enter credentials below");
+  }
+  recompui_set_text(s_hdr_user, buf);
+
+  if (st->game_loaded && st->rich_presence[0] != '\0') {
+    recompui_set_text(s_hdr_rp, st->rich_presence);
+    recompui_set_display(s_hdr_rp, DISPLAY_BLOCK);
+  } else if (st->loading_game) {
+    recompui_set_text(s_hdr_rp,
+                      "Loading Banjo-Kazooie achievement set #10210...");
+    recompui_set_display(s_hdr_rp, DISPLAY_BLOCK);
+  } else {
+    recompui_set_display(s_hdr_rp, DISPLAY_NONE);
+  }
+
+  if (!st->logged_in) {
+    recompui_set_display(s_tab_row, DISPLAY_NONE);
+    recompui_set_display(s_ach_panel, DISPLAY_NONE);
+    recompui_set_display(s_acc_panel, DISPLAY_NONE);
+    recompui_set_display(s_login_panel, DISPLAY_FLEX);
+    recompui_set_display(
+        s_btn_play_offline,
+        (st->offline_enabled && st->has_offline_cache && !st->logging_in)
+            ? DISPLAY_BLOCK
+            : DISPLAY_NONE);
+
+    if (st->logging_in) {
+      recompui_set_color(s_login_status, &COL_CYAN);
+      recompui_set_text(s_login_status, "Connecting to RetroAchievements...");
+    } else if (st->last_error[0] != '\0') {
+      recompui_set_color(s_login_status, &COL_AMBER);
+      recompui_set_text(s_login_status, st->last_error);
     } else {
+      recompui_set_text(s_login_status, "");
+    }
+    return;
+  }
+
+  recompui_set_display(s_login_panel, DISPLAY_NONE);
+  recompui_set_display(s_tab_row, DISPLAY_FLEX);
+
+  if (s_active_tab == RA_TAB_ACCOUNT) {
+    recompui_set_display(s_ach_panel, DISPLAY_NONE);
+    recompui_set_display(s_acc_panel, DISPLAY_FLEX);
+
+    ra_memzero(buf, sizeof(buf));
+    ra_strcpy_cap(buf, sizeof(buf), "User: ");
+    ra_strcat_cap(buf, sizeof(buf), st->username);
+    ra_strcat_cap(buf, sizeof(buf), "   |   Softcore Points: ");
+    ra_append_u32(buf, sizeof(buf), st->user_score_softcore);
+    recompui_set_text(s_acc_user, buf);
+
+    ra_memzero(buf, sizeof(buf));
+    ra_strcpy_cap(buf, sizeof(buf), "Status: ");
+    if (st->offline_active) {
+      ra_strcat_cap(buf, sizeof(buf),
+                    "Offline Mode (Casual unlocks queued locally)");
+    } else if (st->disconnected) {
+      ra_strcat_cap(buf, sizeof(buf),
+                    "Connection interrupted (unlocks queued)");
+    } else if (st->game_loaded) {
+      ra_strcat_cap(buf, sizeof(buf), "Connected & Active (Casual Mode)");
+    } else if (st->loading_game) {
+      ra_strcat_cap(buf, sizeof(buf), "Loading Banjo-Kazooie set...");
+    } else {
+      ra_strcat_cap(buf, sizeof(buf), "Signed in (set not loaded)");
+    }
+    if (st->encore_enabled) {
+      ra_strcat_cap(buf, sizeof(buf), "  •  Encore ON");
+    }
+    if (st->unofficial_enabled) {
+      ra_strcat_cap(buf, sizeof(buf), "  •  Unofficial ON");
+    }
+    recompui_set_text(s_acc_conn, buf);
+
+    ra_memzero(buf, sizeof(buf));
+    if (!st->offline_enabled) {
+      recompui_set_color(s_acc_offline, &COL_TEXT_MUTED);
+      ra_strcpy_cap(buf, sizeof(buf),
+                    "Offline Cache & Sync: Disabled in Mod Config");
+    } else if (st->ledger_corrupted) {
+      recompui_set_color(s_acc_offline, &COL_AMBER);
+      ra_strcpy_cap(buf, sizeof(buf), "Offline Ledger: CORRUPTED at entry #");
+      ra_append_u32(buf, sizeof(buf),
+                    (u32)(st->ledger_corrupted_index >= 0
+                              ? st->ledger_corrupted_index
+                              : 0));
+      ra_strcat_cap(buf, sizeof(buf), " — clear queue to reset");
+    } else if (st->offline_active) {
+      recompui_set_color(s_acc_offline, &COL_AMBER);
+      ra_strcpy_cap(buf, sizeof(buf), "Offline Mode Active  •  ");
+      ra_append_u32(buf, sizeof(buf), st->pending_sync_count);
+      ra_strcat_cap(buf, sizeof(buf), " queued casual unlock(s) pending sync");
+    } else if (st->syncing) {
+      recompui_set_color(s_acc_offline, &COL_CYAN);
+      ra_strcpy_cap(buf, sizeof(buf),
+                    "Syncing queued offline unlocks to RetroAchievements (");
+      ra_append_u32(buf, sizeof(buf), st->pending_sync_count);
+      ra_strcat_cap(buf, sizeof(buf), " remaining)...");
+    } else if (st->pending_sync_count > 0) {
+      recompui_set_color(s_acc_offline, &COL_AMBER);
+      ra_strcpy_cap(buf, sizeof(buf), "Offline Queue: ");
+      ra_append_u32(buf, sizeof(buf), st->pending_sync_count);
+      ra_strcat_cap(buf, sizeof(buf), " casual unlock(s) pending sync");
+    } else if (st->has_offline_cache) {
+      recompui_set_color(s_acc_offline, &COL_EMERALD);
+      ra_strcpy_cap(buf, sizeof(buf),
+                    "Offline Cache: Ready (Banjo-Kazooie #10210 cached  •  "
+                    "0 pending)");
+    } else {
+      recompui_set_color(s_acc_offline, &COL_TEXT_MUTED);
       ra_strcpy_cap(
           buf, sizeof(buf),
-          "Not signed in  •  Open Account tab or enter credentials below");
+          "Offline Cache: Not yet cached (will cache after game loads)");
     }
-    recompui_set_text(s_hdr_user, buf);
+    recompui_set_text(s_acc_offline, buf);
 
-    if (st->game_loaded && st->rich_presence[0] != '\0') {
-      recompui_set_text(s_hdr_rp, st->rich_presence);
-      recompui_set_display(s_hdr_rp, DISPLAY_BLOCK);
-    } else if (st->loading_game) {
-      recompui_set_text(s_hdr_rp,
-                        "Loading Banjo-Kazooie achievement set #10210...");
-      recompui_set_display(s_hdr_rp, DISPLAY_BLOCK);
+    recompui_set_display(s_btn_sync_now,
+                         ((st->offline_active || st->pending_sync_count > 0) &&
+                          st->offline_enabled && !st->ledger_corrupted &&
+                          !st->syncing)
+                             ? DISPLAY_BLOCK
+                             : DISPLAY_NONE);
+    recompui_set_display(s_btn_clear_ledger,
+                         (st->ledger_corrupted || st->pending_sync_count > 0)
+                             ? DISPLAY_BLOCK
+                             : DISPLAY_NONE);
+
+    ra_memzero(buf, sizeof(buf));
+    ra_strcpy_cap(buf, sizeof(buf), "Game: ");
+    ra_strcat_cap(buf, sizeof(buf), st->game_title);
+    ra_strcat_cap(buf, sizeof(buf), " (ID #");
+    ra_append_u32(buf, sizeof(buf), st->game_id);
+    ra_strcat_cap(buf, sizeof(buf), ")  •  ROM Hash: ");
+    ra_strcat_cap(buf, sizeof(buf), RA_BK_US_REV0_HASH);
+    recompui_set_text(s_acc_game, buf);
+
+    ra_memzero(buf, sizeof(buf));
+    ra_strcpy_cap(buf, sizeof(buf), "User-Agent: ");
+    ra_strcat_cap(buf, sizeof(buf), st->user_agent);
+    recompui_set_text(s_acc_ua, buf);
+
+    if (st->last_error[0] != '\0') {
+      ra_memzero(buf, sizeof(buf));
+      ra_strcpy_cap(buf, sizeof(buf), "Last notice: ");
+      ra_strcat_cap(buf, sizeof(buf), st->last_error);
+      recompui_set_text(s_acc_err, buf);
+      recompui_set_display(s_acc_err, DISPLAY_BLOCK);
     } else {
-      recompui_set_display(s_hdr_rp, DISPLAY_NONE);
+      recompui_set_display(s_acc_err, DISPLAY_NONE);
     }
+    return;
+  }
 
-    if (!st->logged_in) {
-      recompui_set_display(s_tab_row, DISPLAY_NONE);
-      recompui_set_display(s_ach_panel, DISPLAY_NONE);
-      recompui_set_display(s_acc_panel, DISPLAY_NONE);
-      recompui_set_display(s_login_panel, DISPLAY_FLEX);
-      recompui_set_display(
-          s_btn_play_offline,
-          (st->offline_enabled && st->has_offline_cache && !st->logging_in)
-              ? DISPLAY_BLOCK
-              : DISPLAY_NONE);
+  /* Achievements Tab */
+  recompui_set_display(s_acc_panel, DISPLAY_NONE);
+  recompui_set_display(s_ach_panel, DISPLAY_FLEX);
 
-      if (st->logging_in) {
-        recompui_set_color(s_login_status, &COL_CYAN);
-        recompui_set_text(s_login_status, "Connecting to RetroAchievements...");
-      } else if (st->last_error[0] != '\0') {
-        recompui_set_color(s_login_status, &COL_AMBER);
-        recompui_set_text(s_login_status, st->last_error);
+  if (!st->game_loaded) {
+    recompui_set_text(
+        s_summary_label,
+        st->loading_game
+            ? "Downloading Banjo-Kazooie achievement definitions..."
+            : "Game set not loaded. Check Account & Session tab to "
+              "reload.");
+    recompui_set_text(s_summary_badge, "");
+    recompui_set_width(s_summary_fill, 0.0f, UNIT_PERCENT);
+    recompui_set_display(s_empty_label, DISPLAY_NONE);
+    for (i = 0; i < RA_CARDS_PER_PAGE; i++) {
+      recompui_set_display(s_rows[i].card, DISPLAY_NONE);
+    }
+    recompui_set_text(s_page_label, "Page 1 of 1");
+    return;
+  }
+
+  {
+    u32 pct =
+        (st->num_core > 0) ? ((st->num_unlocked * 100U) / st->num_core) : 0;
+    if (pct > 100)
+      pct = 100;
+
+    ra_memzero(buf, sizeof(buf));
+    ra_append_u32(buf, sizeof(buf), st->num_unlocked);
+    ra_strcat_cap(buf, sizeof(buf), " / ");
+    ra_append_u32(buf, sizeof(buf), st->num_core);
+    ra_strcat_cap(buf, sizeof(buf), " Achievements (");
+    ra_append_u32(buf, sizeof(buf), pct);
+    ra_strcat_cap(buf, sizeof(buf), "%)  •  ");
+    ra_append_u32(buf, sizeof(buf), st->points_unlocked);
+    ra_strcat_cap(buf, sizeof(buf), " / ");
+    ra_append_u32(buf, sizeof(buf), st->points_core);
+    ra_strcat_cap(buf, sizeof(buf), " pts");
+    recompui_set_text(s_summary_label, buf);
+    recompui_set_width(s_summary_fill, (f32)pct, UNIT_PERCENT);
+
+    if (st->is_completed) {
+      recompui_set_color(s_summary_badge, &COL_GOLD);
+      recompui_set_text(s_summary_badge, "COMPLETED (CASUAL)");
+    } else if (st->is_beaten) {
+      recompui_set_color(s_summary_badge, &COL_EMERALD);
+      recompui_set_text(s_summary_badge, "BEATEN (CASUAL)");
+    } else {
+      recompui_set_color(s_summary_badge, &COL_CYAN);
+      recompui_set_text(s_summary_badge, "IN PROGRESS");
+    }
+  }
+
+  total_filtered = ra_ext_get_achievement_count(s_filter);
+  total_pages = (total_filtered + RA_CARDS_PER_PAGE - 1) / RA_CARDS_PER_PAGE;
+  if (total_pages < 1) {
+    total_pages = 1;
+  }
+  if (s_page >= total_pages) {
+    s_page = total_pages - 1;
+  }
+  if (s_page < 0) {
+    s_page = 0;
+  }
+
+  recompui_set_display(s_empty_label,
+                       total_filtered == 0 ? DISPLAY_BLOCK : DISPLAY_NONE);
+
+  start_idx = s_page * RA_CARDS_PER_PAGE;
+  for (i = 0; i < RA_CARDS_PER_PAGE; i++) {
+    RaAchievementEntry entry;
+    s32 idx = start_idx + i;
+    if (idx < total_filtered && ra_ext_get_achievement(s_filter, idx, &entry)) {
+      const char *bkey =
+          entry.unlocked ? entry.badge_key : entry.badge_locked_key;
+      char meta_buf[128];
+
+      recompui_set_background_color(
+          s_rows[i].card, entry.unlocked ? &COL_CARD_UNLK : &COL_CARD_LOCK);
+      recompui_set_border_color(s_rows[i].card,
+                                entry.unlocked ? &COL_GOLD : &COL_BORDER_DIM);
+
+      recompui_set_text(s_rows[i].title, entry.title);
+      recompui_set_color(s_rows[i].title,
+                         entry.unlocked ? &COL_GOLD : &COL_TEXT_WHITE);
+      recompui_set_text(s_rows[i].desc, entry.description);
+
+      ra_memzero(meta_buf, sizeof(meta_buf));
+      ra_append_u32(meta_buf, sizeof(meta_buf), entry.points);
+      ra_strcat_cap(meta_buf, sizeof(meta_buf), " pts");
+      if (entry.unlocked) {
+        ra_strcat_cap(meta_buf, sizeof(meta_buf), "  •  UNLOCKED");
+      }
+      if (entry.ach_type == RA_TYPE_PROGRESSION) {
+        ra_strcat_cap(meta_buf, sizeof(meta_buf), "  •  Progression");
+      } else if (entry.ach_type == RA_TYPE_WIN) {
+        ra_strcat_cap(meta_buf, sizeof(meta_buf), "  •  Win Condition");
+      } else if (entry.ach_type == RA_TYPE_MISSABLE) {
+        ra_strcat_cap(meta_buf, sizeof(meta_buf), "  •  Missable");
+      }
+      if (entry.category == RA_CAT_UNOFFICIAL) {
+        ra_strcat_cap(meta_buf, sizeof(meta_buf), "  •  Unofficial");
+      }
+      if (entry.rarity_x100 > 0) {
+        ra_strcat_cap(meta_buf, sizeof(meta_buf), "  •  ");
+        ra_append_x100(meta_buf, sizeof(meta_buf), entry.rarity_x100);
+        ra_strcat_cap(meta_buf, sizeof(meta_buf), "%");
+      }
+      recompui_set_text(s_rows[i].meta, meta_buf);
+      recompui_set_color(s_rows[i].meta,
+                         entry.unlocked ? &COL_EMERALD : &COL_GOLD);
+
+      if (!entry.unlocked && entry.measured_progress[0] != '\0') {
+        char pbuf[64];
+        ra_memzero(pbuf, sizeof(pbuf));
+        ra_strcpy_cap(pbuf, sizeof(pbuf), "Progress: ");
+        ra_strcat_cap(pbuf, sizeof(pbuf), entry.measured_progress);
+        recompui_set_text(s_rows[i].progress, pbuf);
+        recompui_set_display(s_rows[i].progress, DISPLAY_BLOCK);
       } else {
-        recompui_set_text(s_login_status, "");
+        recompui_set_display(s_rows[i].progress, DISPLAY_NONE);
       }
-      return;
+
+      refresh_badge_slot(s_rows[i].badge, bkey, s_rows[i].badge_key,
+                         &s_rows[i].badge_ready);
+      recompui_set_display(s_rows[i].card, DISPLAY_FLEX);
+    } else {
+      recompui_set_display(s_rows[i].card, DISPLAY_NONE);
+      s_rows[i].badge_key[0] = '\0';
+      s_rows[i].badge_ready = 0;
     }
+  }
 
-    recompui_set_display(s_login_panel, DISPLAY_NONE);
-    recompui_set_display(s_tab_row, DISPLAY_FLEX);
+  ra_memzero(buf, sizeof(buf));
+  ra_strcpy_cap(buf, sizeof(buf), "Page ");
+  ra_append_u32(buf, sizeof(buf), (u32)(s_page + 1));
+  ra_strcat_cap(buf, sizeof(buf), " of ");
+  ra_append_u32(buf, sizeof(buf), (u32)total_pages);
+  ra_strcat_cap(buf, sizeof(buf), "  (");
+  ra_append_u32(buf, sizeof(buf), (u32)total_filtered);
+  ra_strcat_cap(buf, sizeof(buf), " shown)");
+  recompui_set_text(s_page_label, buf);
+}
 
-    if (s_active_tab == RA_TAB_ACCOUNT) {
-      recompui_set_display(s_ach_panel, DISPLAY_NONE);
-      recompui_set_display(s_acc_panel, DISPLAY_FLEX);
+void ra_overlay_tick(const RaStatusSnapshot *status) {
+  s32 action;
+  s32 i;
 
-      ra_memzero(buf, sizeof(buf));
-      ra_strcpy_cap(buf, sizeof(buf), "User: ");
-      ra_strcat_cap(buf, sizeof(buf), st->username);
-      ra_strcat_cap(buf, sizeof(buf), "   |   Softcore Points: ");
-      ra_append_u32(buf, sizeof(buf), st->user_score_softcore);
-      recompui_set_text(s_acc_user, buf);
+  if (!status || s_ctx == RECOMPUI_NULL_CONTEXT) {
+    return;
+  }
 
-      ra_memzero(buf, sizeof(buf));
-      ra_strcpy_cap(buf, sizeof(buf), "Status: ");
-        if (st->offline_active) {
-          ra_strcat_cap(buf, sizeof(buf),
-                        "Offline Mode (Casual unlocks queued locally)");
-        } else if (st->disconnected) {
-          ra_strcat_cap(buf, sizeof(buf),
-                        "Connection interrupted (unlocks queued)");
-        } else if (st->game_loaded) {
-          ra_strcat_cap(buf, sizeof(buf), "Connected & Active (Casual Mode)");
-        } else if (st->loading_game) {
-          ra_strcat_cap(buf, sizeof(buf), "Loading Banjo-Kazooie set...");
-        } else {
-          ra_strcat_cap(buf, sizeof(buf), "Signed in (set not loaded)");
-        }
-        if (st->encore_enabled) {
-          ra_strcat_cap(buf, sizeof(buf), "  •  Encore ON");
-        }
-        if (st->unofficial_enabled) {
-          ra_strcat_cap(buf, sizeof(buf), "  •  Unofficial ON");
-        }
-        recompui_set_text(s_acc_conn, buf);
+  /* Handle pending UI button actions outside callback context */
+  action = s_pending_action;
+  s_pending_action = RA_ACT_NONE;
 
-        ra_memzero(buf, sizeof(buf));
-        if (!st->offline_enabled) {
-          recompui_set_color(s_acc_offline, &COL_TEXT_MUTED);
-          ra_strcpy_cap(buf, sizeof(buf),
-                        "Offline Cache & Sync: Disabled in Mod Config");
-        } else if (st->ledger_corrupted) {
-          recompui_set_color(s_acc_offline, &COL_AMBER);
-          ra_strcpy_cap(buf, sizeof(buf),
-                        "Offline Ledger: CORRUPTED at entry #");
-          ra_append_u32(buf, sizeof(buf),
-                        (u32)(st->ledger_corrupted_index >= 0
-                                  ? st->ledger_corrupted_index
-                                  : 0));
-          ra_strcat_cap(buf, sizeof(buf), " — clear queue to reset");
-        } else if (st->offline_active) {
-          recompui_set_color(s_acc_offline, &COL_AMBER);
-          ra_strcpy_cap(buf, sizeof(buf), "Offline Mode Active  •  ");
-          ra_append_u32(buf, sizeof(buf), st->pending_sync_count);
-          ra_strcat_cap(buf, sizeof(buf),
-                        " queued casual unlock(s) pending sync");
-        } else if (st->syncing) {
-          recompui_set_color(s_acc_offline, &COL_CYAN);
-          ra_strcpy_cap(
-              buf, sizeof(buf),
-              "Syncing queued offline unlocks to RetroAchievements (");
-          ra_append_u32(buf, sizeof(buf), st->pending_sync_count);
-          ra_strcat_cap(buf, sizeof(buf), " remaining)...");
-        } else if (st->pending_sync_count > 0) {
-          recompui_set_color(s_acc_offline, &COL_AMBER);
-          ra_strcpy_cap(buf, sizeof(buf), "Offline Queue: ");
-          ra_append_u32(buf, sizeof(buf), st->pending_sync_count);
-          ra_strcat_cap(buf, sizeof(buf), " casual unlock(s) pending sync");
-        } else if (st->has_offline_cache) {
-          recompui_set_color(s_acc_offline, &COL_EMERALD);
-          ra_strcpy_cap(buf, sizeof(buf),
-                        "Offline Cache: Ready (Banjo-Kazooie #10210 cached  •  "
-                        "0 pending)");
-        } else {
-          recompui_set_color(s_acc_offline, &COL_TEXT_MUTED);
-          ra_strcpy_cap(
-              buf, sizeof(buf),
-              "Offline Cache: Not yet cached (will cache after game loads)");
-        }
-        recompui_set_text(s_acc_offline, buf);
+  if (action == RA_ACT_CLOSE) {
+    ra_overlay_close();
+    return;
+  } else if (action == RA_ACT_TAB_ACH) {
+    s_active_tab = RA_TAB_ACHIEVEMENTS;
+    s_dirty = 1;
+  } else if (action == RA_ACT_TAB_ACC) {
+    s_active_tab = RA_TAB_ACCOUNT;
+    s_dirty = 1;
+  } else if (action == RA_ACT_SIGN_IN) {
+    char *u = NULL;
+    char *p = NULL;
+    recompui_open_context(s_ctx);
+    u = recompui_get_input_text(s_input_user);
+    p = recompui_get_input_text(s_input_pass);
+    recompui_set_input_text(s_input_pass, "");
+    recompui_close_context(s_ctx);
 
-        recompui_set_display(
-            s_btn_sync_now,
-            ((st->offline_active || st->pending_sync_count > 0) &&
-             st->offline_enabled && !st->ledger_corrupted && !st->syncing)
-                ? DISPLAY_BLOCK
-                : DISPLAY_NONE);
-        recompui_set_display(s_btn_clear_ledger, (st->ledger_corrupted ||
-                                                  st->pending_sync_count > 0)
-                                                     ? DISPLAY_BLOCK
-                                                     : DISPLAY_NONE);
-
-        ra_memzero(buf, sizeof(buf));
-        ra_strcpy_cap(buf, sizeof(buf), "Game: ");
-        ra_strcat_cap(buf, sizeof(buf), st->game_title);
-        ra_strcat_cap(buf, sizeof(buf), " (ID #");
-        ra_append_u32(buf, sizeof(buf), st->game_id);
-        ra_strcat_cap(buf, sizeof(buf), ")  •  ROM Hash: ");
-        ra_strcat_cap(buf, sizeof(buf), RA_BK_US_REV0_HASH);
-        recompui_set_text(s_acc_game, buf);
-
-        ra_memzero(buf, sizeof(buf));
-        ra_strcpy_cap(buf, sizeof(buf), "User-Agent: ");
-        ra_strcat_cap(buf, sizeof(buf), st->user_agent);
-        recompui_set_text(s_acc_ua, buf);
-
-        if (st->last_error[0] != '\0') {
-          ra_memzero(buf, sizeof(buf));
-          ra_strcpy_cap(buf, sizeof(buf), "Last notice: ");
-          ra_strcat_cap(buf, sizeof(buf), st->last_error);
-          recompui_set_text(s_acc_err, buf);
-          recompui_set_display(s_acc_err, DISPLAY_BLOCK);
-        } else {
-          recompui_set_display(s_acc_err, DISPLAY_NONE);
-        }
-        return;
-      }
-
-      /* Achievements Tab */
-      recompui_set_display(s_acc_panel, DISPLAY_NONE);
-      recompui_set_display(s_ach_panel, DISPLAY_FLEX);
-
-      if (!st->game_loaded) {
-        recompui_set_text(
-            s_summary_label,
-            st->loading_game
-                ? "Downloading Banjo-Kazooie achievement definitions..."
-                : "Game set not loaded. Check Account & Session tab to "
-                  "reload.");
-        recompui_set_text(s_summary_badge, "");
-        recompui_set_width(s_summary_fill, 0.0f, UNIT_PERCENT);
-        recompui_set_display(s_empty_label, DISPLAY_NONE);
-        for (i = 0; i < RA_CARDS_PER_PAGE; i++) {
-          recompui_set_display(s_rows[i].card, DISPLAY_NONE);
-        }
-        recompui_set_text(s_page_label, "Page 1 of 1");
-        return;
-      }
-
-      {
-        u32 pct =
-            (st->num_core > 0) ? ((st->num_unlocked * 100U) / st->num_core) : 0;
-        if (pct > 100)
-          pct = 100;
-
-        ra_memzero(buf, sizeof(buf));
-        ra_append_u32(buf, sizeof(buf), st->num_unlocked);
-        ra_strcat_cap(buf, sizeof(buf), " / ");
-        ra_append_u32(buf, sizeof(buf), st->num_core);
-        ra_strcat_cap(buf, sizeof(buf), " Achievements (");
-        ra_append_u32(buf, sizeof(buf), pct);
-        ra_strcat_cap(buf, sizeof(buf), "%)  •  ");
-        ra_append_u32(buf, sizeof(buf), st->points_unlocked);
-        ra_strcat_cap(buf, sizeof(buf), " / ");
-        ra_append_u32(buf, sizeof(buf), st->points_core);
-        ra_strcat_cap(buf, sizeof(buf), " pts");
-        recompui_set_text(s_summary_label, buf);
-        recompui_set_width(s_summary_fill, (f32)pct, UNIT_PERCENT);
-
-        if (st->is_completed) {
-          recompui_set_color(s_summary_badge, &COL_GOLD);
-          recompui_set_text(s_summary_badge, "COMPLETED (CASUAL)");
-        } else if (st->is_beaten) {
-          recompui_set_color(s_summary_badge, &COL_EMERALD);
-          recompui_set_text(s_summary_badge, "BEATEN (CASUAL)");
-        } else {
-          recompui_set_color(s_summary_badge, &COL_CYAN);
-          recompui_set_text(s_summary_badge, "IN PROGRESS");
-        }
-      }
-
-      total_filtered = ra_ext_get_achievement_count(s_filter);
-      total_pages =
-          (total_filtered + RA_CARDS_PER_PAGE - 1) / RA_CARDS_PER_PAGE;
-      if (total_pages < 1) {
-        total_pages = 1;
-      }
-      if (s_page >= total_pages) {
-        s_page = total_pages - 1;
-      }
-      if (s_page < 0) {
-        s_page = 0;
-      }
-
-      recompui_set_display(s_empty_label,
-                           total_filtered == 0 ? DISPLAY_BLOCK : DISPLAY_NONE);
-
-      start_idx = s_page * RA_CARDS_PER_PAGE;
-      for (i = 0; i < RA_CARDS_PER_PAGE; i++) {
-        RaAchievementEntry entry;
-        s32 idx = start_idx + i;
-        if (idx < total_filtered &&
-            ra_ext_get_achievement(s_filter, idx, &entry)) {
-          const char *bkey =
-              entry.unlocked ? entry.badge_key : entry.badge_locked_key;
-          char meta_buf[128];
-
-          recompui_set_background_color(
-              s_rows[i].card, entry.unlocked ? &COL_CARD_UNLK : &COL_CARD_LOCK);
-          recompui_set_border_color(
-              s_rows[i].card, entry.unlocked ? &COL_GOLD : &COL_BORDER_DIM);
-
-          recompui_set_text(s_rows[i].title, entry.title);
-          recompui_set_color(s_rows[i].title,
-                             entry.unlocked ? &COL_GOLD : &COL_TEXT_WHITE);
-          recompui_set_text(s_rows[i].desc, entry.description);
-
-          ra_memzero(meta_buf, sizeof(meta_buf));
-          ra_append_u32(meta_buf, sizeof(meta_buf), entry.points);
-          ra_strcat_cap(meta_buf, sizeof(meta_buf), " pts");
-          if (entry.unlocked) {
-            ra_strcat_cap(meta_buf, sizeof(meta_buf), "  •  UNLOCKED");
-          }
-          if (entry.ach_type == RA_TYPE_PROGRESSION) {
-            ra_strcat_cap(meta_buf, sizeof(meta_buf), "  •  Progression");
-          } else if (entry.ach_type == RA_TYPE_WIN) {
-            ra_strcat_cap(meta_buf, sizeof(meta_buf), "  •  Win Condition");
-          } else if (entry.ach_type == RA_TYPE_MISSABLE) {
-            ra_strcat_cap(meta_buf, sizeof(meta_buf), "  •  Missable");
-          }
-          if (entry.category == RA_CAT_UNOFFICIAL) {
-            ra_strcat_cap(meta_buf, sizeof(meta_buf), "  •  Unofficial");
-          }
-          if (entry.rarity_x100 > 0) {
-            ra_strcat_cap(meta_buf, sizeof(meta_buf), "  •  ");
-            ra_append_x100(meta_buf, sizeof(meta_buf), entry.rarity_x100);
-            ra_strcat_cap(meta_buf, sizeof(meta_buf), "%");
-          }
-          recompui_set_text(s_rows[i].meta, meta_buf);
-          recompui_set_color(s_rows[i].meta,
-                             entry.unlocked ? &COL_EMERALD : &COL_GOLD);
-
-          if (!entry.unlocked && entry.measured_progress[0] != '\0') {
-            char pbuf[64];
-            ra_memzero(pbuf, sizeof(pbuf));
-            ra_strcpy_cap(pbuf, sizeof(pbuf), "Progress: ");
-            ra_strcat_cap(pbuf, sizeof(pbuf), entry.measured_progress);
-            recompui_set_text(s_rows[i].progress, pbuf);
-            recompui_set_display(s_rows[i].progress, DISPLAY_BLOCK);
-          } else {
-            recompui_set_display(s_rows[i].progress, DISPLAY_NONE);
-          }
-
-          refresh_badge_slot(s_rows[i].badge, bkey, s_rows[i].badge_key,
-                             &s_rows[i].badge_ready);
-          recompui_set_display(s_rows[i].card, DISPLAY_FLEX);
-        } else {
-          recompui_set_display(s_rows[i].card, DISPLAY_NONE);
-          s_rows[i].badge_key[0] = '\0';
-          s_rows[i].badge_ready = 0;
-        }
-      }
-
-      ra_memzero(buf, sizeof(buf));
-      ra_strcpy_cap(buf, sizeof(buf), "Page ");
-      ra_append_u32(buf, sizeof(buf), (u32)(s_page + 1));
-      ra_strcat_cap(buf, sizeof(buf), " of ");
-      ra_append_u32(buf, sizeof(buf), (u32)total_pages);
-      ra_strcat_cap(buf, sizeof(buf), "  (");
-      ra_append_u32(buf, sizeof(buf), (u32)total_filtered);
-      ra_strcat_cap(buf, sizeof(buf), " shown)");
-      recompui_set_text(s_page_label, buf);
+    ra_ext_login_password(u ? u : "", p ? p : "");
+    if (u)
+      recomp_free(u);
+    if (p)
+      recomp_free(p);
+    s_dirty = 1;
+  } else if (action == RA_ACT_FILTER_CHANGED) {
+    s_page = 0;
+    s_dirty = 1;
+  } else if (action == RA_ACT_PREV_PAGE) {
+    if (s_page > 0) {
+      s_page--;
+      s_dirty = 1;
     }
+  } else if (action == RA_ACT_NEXT_PAGE) {
+    s_page++;
+    s_dirty = 1;
+  } else if (action == RA_ACT_RELOAD_GAME) {
+    ra_ext_reload_game();
+    s_dirty = 1;
+  } else if (action == RA_ACT_SIGN_OUT) {
+    ra_ext_logout();
+    s_active_tab = RA_TAB_ACHIEVEMENTS;
+    s_page = 0;
+    s_dirty = 1;
+  } else if (action == RA_ACT_TEST_NOTIFS) {
+    s_test_notifs_requested = 1;
+    ra_overlay_close();
+    return;
+  } else if (action == RA_ACT_START_OFFLINE) {
+    ra_ext_start_offline_session();
+    s_dirty = 1;
+  } else if (action == RA_ACT_SYNC_NOW) {
+    ra_ext_sync_now();
+    s_dirty = 1;
+  } else if (action == RA_ACT_CLEAR_LEDGER) {
+    ra_ext_clear_offline_ledger();
+    s_dirty = 1;
+  }
 
-    void ra_overlay_tick(const RaStatusSnapshot *status) {
-      s32 action;
-      s32 i;
+  if (!s_is_open) {
+    return;
+  }
 
-      if (!status || s_ctx == RECOMPUI_NULL_CONTEXT) {
-        return;
-      }
+  if (status->logged_in != s_last_logged_in ||
+      status->game_loaded != s_last_game_loaded ||
+      status->num_unlocked != s_last_unlocked ||
+      status->offline_active != s_last_offline_active ||
+      status->syncing != s_last_syncing ||
+      status->pending_sync_count != s_last_pending_sync ||
+      status->ledger_corrupted != s_last_ledger_corrupted ||
+      status->has_offline_cache != s_last_has_offline_cache ||
+      ra_strcmp(status->rich_presence, s_last_rp_hdr) != 0) {
+    s_last_logged_in = status->logged_in;
+    s_last_game_loaded = status->game_loaded;
+    s_last_unlocked = status->num_unlocked;
+    s_last_offline_active = status->offline_active;
+    s_last_syncing = status->syncing;
+    s_last_pending_sync = status->pending_sync_count;
+    s_last_ledger_corrupted = status->ledger_corrupted;
+    s_last_has_offline_cache = status->has_offline_cache;
+    ra_strcpy_cap(s_last_rp_hdr, sizeof(s_last_rp_hdr), status->rich_presence);
+    s_dirty = 1;
+  }
 
-      /* Handle pending UI button actions outside callback context */
-      action = s_pending_action;
-      s_pending_action = RA_ACT_NONE;
-
-      if (action == RA_ACT_CLOSE) {
-        ra_overlay_close();
-        return;
-      } else if (action == RA_ACT_TAB_ACH) {
-        s_active_tab = RA_TAB_ACHIEVEMENTS;
-        s_dirty = 1;
-      } else if (action == RA_ACT_TAB_ACC) {
-        s_active_tab = RA_TAB_ACCOUNT;
-        s_dirty = 1;
-      } else if (action == RA_ACT_SIGN_IN) {
-        char *u = NULL;
-        char *p = NULL;
-        recompui_open_context(s_ctx);
-        u = recompui_get_input_text(s_input_user);
-        p = recompui_get_input_text(s_input_pass);
-        recompui_set_input_text(s_input_pass, "");
-        recompui_close_context(s_ctx);
-
-        ra_ext_login_password(u ? u : "", p ? p : "");
-        if (u)
-          recomp_free(u);
-        if (p)
-          recomp_free(p);
-        s_dirty = 1;
-      } else if (action == RA_ACT_FILTER_CHANGED) {
-        s_page = 0;
-        s_dirty = 1;
-      } else if (action == RA_ACT_PREV_PAGE) {
-        if (s_page > 0) {
-          s_page--;
-          s_dirty = 1;
-        }
-      } else if (action == RA_ACT_NEXT_PAGE) {
-        s_page++;
-        s_dirty = 1;
-      } else if (action == RA_ACT_RELOAD_GAME) {
-        ra_ext_reload_game();
-        s_dirty = 1;
-      } else if (action == RA_ACT_SIGN_OUT) {
-        ra_ext_logout();
-        s_active_tab = RA_TAB_ACHIEVEMENTS;
-        s_page = 0;
-        s_dirty = 1;
-      } else if (action == RA_ACT_TEST_NOTIFS) {
-        s_test_notifs_requested = 1;
-        ra_overlay_close();
-        return;
-      } else if (action == RA_ACT_START_OFFLINE) {
-        ra_ext_start_offline_session();
-        s_dirty = 1;
-      } else if (action == RA_ACT_SYNC_NOW) {
-        ra_ext_sync_now();
-        s_dirty = 1;
-      } else if (action == RA_ACT_CLEAR_LEDGER) {
-        ra_ext_clear_offline_ledger();
-        s_dirty = 1;
-      }
-
-      if (!s_is_open) {
-        return;
-      }
-
-      if (status->logged_in != s_last_logged_in ||
-          status->game_loaded != s_last_game_loaded ||
-          status->num_unlocked != s_last_unlocked ||
-          status->offline_active != s_last_offline_active ||
-          status->syncing != s_last_syncing ||
-          status->pending_sync_count != s_last_pending_sync ||
-          status->ledger_corrupted != s_last_ledger_corrupted ||
-          status->has_offline_cache != s_last_has_offline_cache ||
-          ra_strcmp(status->rich_presence, s_last_rp_hdr) != 0) {
-        s_last_logged_in = status->logged_in;
-        s_last_game_loaded = status->game_loaded;
-        s_last_unlocked = status->num_unlocked;
-        s_last_offline_active = status->offline_active;
-        s_last_syncing = status->syncing;
-        s_last_pending_sync = status->pending_sync_count;
-        s_last_ledger_corrupted = status->ledger_corrupted;
-        s_last_has_offline_cache = status->has_offline_cache;
-        ra_strcpy_cap(s_last_rp_hdr, sizeof(s_last_rp_hdr),
-                      status->rich_presence);
-        s_dirty = 1;
-      }
-
-      {
-        s32 need_poll_ach =
-            (status->logged_in && s_active_tab == RA_TAB_ACHIEVEMENTS);
-        s32 need_game_icon =
-            (s_game_icon_key[0] != '\0' && !s_game_icon_ready);
-        if (s_dirty || need_poll_ach || need_game_icon) {
-          recompui_open_context(s_ctx);
-          if (need_poll_ach) {
-            s32 cur_filter = (s32)recompui_get_input_value_u32(s_filter_radio);
-            if (cur_filter >= 0 && cur_filter < RA_FILTER_COUNT &&
-                cur_filter != s_filter) {
-              s_filter = cur_filter;
-              s_page = 0;
-              s_dirty = 1;
-            }
-          }
-          if (s_dirty) {
-            s_dirty = 0;
-            rebuild_overlay_ui_locked(status);
-          } else {
-            /* Upgrade any placeholder badges that finished downloading in the
-             * background */
-            if (need_game_icon) {
-              refresh_badge_slot(s_game_icon, s_game_icon_key, s_game_icon_key,
-                                 &s_game_icon_ready);
-            }
-            if (need_poll_ach && status->game_loaded) {
-              for (i = 0; i < RA_CARDS_PER_PAGE; i++) {
-                if (s_rows[i].badge_key[0] != '\0' && !s_rows[i].badge_ready) {
-                  refresh_badge_slot(s_rows[i].badge, s_rows[i].badge_key,
-                                     s_rows[i].badge_key,
-                                     &s_rows[i].badge_ready);
+          {
+            s32 need_poll_ach =
+                (status->logged_in && s_active_tab == RA_TAB_ACHIEVEMENTS);
+            s32 need_game_icon =
+                (s_game_icon_key[0] != '\0' && !s_game_icon_ready);
+            if (s_dirty || need_poll_ach || need_game_icon) {
+              recompui_open_context(s_ctx);
+              if (need_poll_ach) {
+                s32 cur_filter =
+                    (s32)recompui_get_input_value_u32(s_filter_radio);
+                if (cur_filter >= 0 && cur_filter < RA_FILTER_COUNT &&
+                    cur_filter != s_filter) {
+                  s_filter = cur_filter;
+                  s_page = 0;
+                  s_dirty = 1;
                 }
               }
+              if (s_dirty) {
+                s_dirty = 0;
+                rebuild_overlay_ui_locked(status);
+              } else {
+                /* Upgrade any placeholder badges that finished downloading in
+                 * the background */
+                if (need_game_icon) {
+                  refresh_badge_slot(s_game_icon, s_game_icon_key,
+                                     s_game_icon_key, &s_game_icon_ready);
+                }
+                if (need_poll_ach && status->game_loaded) {
+                  for (i = 0; i < RA_CARDS_PER_PAGE; i++) {
+                    if (s_rows[i].badge_key[0] != '\0' &&
+                        !s_rows[i].badge_ready) {
+                      refresh_badge_slot(s_rows[i].badge, s_rows[i].badge_key,
+                                         s_rows[i].badge_key,
+                                         &s_rows[i].badge_ready);
+                    }
+                  }
+                }
+              }
+              recompui_close_context(s_ctx);
             }
           }
-          recompui_close_context(s_ctx);
         }
-      }
-    }

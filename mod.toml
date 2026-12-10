@@ -42,8 +42,8 @@ native_libraries = [
         "ra_ext_fetch_badge_rgba32",
         "ra_ext_sync_now",
         "ra_ext_start_offline_session",
-        "ra_ext_clear_offline_ledger"
-    ] }
+        "ra_ext_clear_offline_ledger",
+    ] },
 ]
 
 [inputs]

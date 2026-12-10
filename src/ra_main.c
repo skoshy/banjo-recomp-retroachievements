@@ -238,24 +238,24 @@ RECOMP_HOOK("baMotor_80250C08") void ra_on_frame(void) {
     s_startup_prompt_frames--;
     if (s_startup_prompt_frames == 0) {
       s_startup_prompt_frames = -1;
-      if (!s_status.logged_in && !s_status.logging_in &&
-          !ra_overlay_is_open()) {
-        if (s_startup_prompt_mode == 0) {
-          ra_overlay_open();
-        } else if (s_startup_prompt_mode == 1) {
-          ra_hud_show_startup_hint(
-              hotkey_label_for_mode(s_overlay_hotkey_mode));
+        if (!s_status.logged_in && !s_status.logging_in &&
+            !ra_overlay_is_open()) {
+          if (s_startup_prompt_mode == 0) {
+            ra_overlay_open();
+          } else if (s_startup_prompt_mode == 1) {
+            ra_hud_show_startup_hint(
+                hotkey_label_for_mode(s_overlay_hotkey_mode));
+          }
         }
       }
     }
-  }
 
-  dt = time_getDelta();
-  if (dt <= 0.0f || dt > 0.2f) {
-    dt = 1.0f / 60.0f;
-  }
+    dt = time_getDelta();
+    if (dt <= 0.0f || dt > 0.2f) {
+      dt = 1.0f / 60.0f;
+    }
 
-  ra_hud_sync_status(&s_status);
-  ra_hud_tick(dt, ra_overlay_is_open());
-  ra_overlay_tick(&s_status);
-}
+    ra_hud_sync_status(&s_status);
+    ra_hud_tick(dt, ra_overlay_is_open());
+    ra_overlay_tick(&s_status);
+  }
