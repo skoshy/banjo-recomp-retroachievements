@@ -2,9 +2,10 @@
 #include "recompconfig.h"
 #include "recomputils.h"
 
-#include "PR/os_cont.h"
 #include "enums.h"
 #include "functions.h"
+
+#include "PR/os_cont.h"
 
 #include "ra_bridge.h"
 #include "ra_hud.h"

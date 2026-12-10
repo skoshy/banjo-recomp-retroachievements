@@ -273,9 +273,7 @@ void RaEngine::enforce_casual_mode() {
 }
 
 void RaEngine::set_options(bool encore_mode, bool unofficial_enabled,
-                           bool debug_logging) {
-  void RaEngine::set_options(bool encore_mode, bool unofficial_enabled,
-                             bool debug_logging, bool offline_enabled) {
+                           bool debug_logging, bool offline_enabled) {
     encore_enabled_ = encore_mode;
     unofficial_enabled_ = unofficial_enabled;
     debug_logging_ = debug_logging;
@@ -1122,30 +1120,28 @@ void RaEngine::set_options(bool encore_mode, bool unofficial_enabled,
 
     if (result == RC_OK) {
       const rc_client_user_t *user = rc_client_get_user_info(client_);
-      if (user && user->username && user->token) {
-        if (user && user->username && user->username[0]) {
-          active_username_ = user->username;
-        }
-        if (!offline_active_ && user && user->username && user->token) {
-          token_store_.save(user->username, user->token);
-        }
-        refresh_offline_status_cache();
-        last_error_.clear();
+      if (user && user->username && user->username[0]) {
+        active_username_ = user->username;
+      }
+      if (!offline_active_ && user && user->username && user->token) {
+        token_store_.save(user->username, user->token);
+      }
+      refresh_offline_status_cache();
+      last_error_.clear();
 
-        RaUiEvent evt{};
-        evt.type = RA_EVT_LOGIN_OK;
-        copy_cstr(evt.title, sizeof(evt.title), "Signed In (Casual Mode)");
-        copy_cstr(evt.title, sizeof(evt.title),
-                  offline_active_ ? "Offline Mode (Casual)"
-                                  : "Signed In (Casual Mode)");
-        if (user && user->display_name) {
-          copy_cstr(evt.description, sizeof(evt.description),
-                    user->display_name);
-        }
-        push_event(evt);
+      RaUiEvent evt{};
+      evt.type = RA_EVT_LOGIN_OK;
+      copy_cstr(evt.title, sizeof(evt.title),
+                offline_active_ ? "Offline Mode (Casual)"
+                                : "Signed In (Casual Mode)");
+      if (user && user->display_name) {
+        copy_cstr(evt.description, sizeof(evt.description),
+                  user->display_name);
+      }
+      push_event(evt);
 
-        begin_load_banjo_game();
-      } else {
+      begin_load_banjo_game();
+    } else {
         offline_active_ = false;
         last_error_ = (error_message && error_message[0])
                           ? error_message
@@ -1202,7 +1198,6 @@ void RaEngine::set_options(bool encore_mode, bool unofficial_enabled,
         refresh_offline_status_cache();
 
         RaUiEvent evt{};
-        evt.type = RA_EVT_GAME_LOADED;
         evt.type = offline_active_ ? RA_EVT_OFFLINE_LOADED : RA_EVT_GAME_LOADED;
         evt.id = game ? game->id : RA_BK_GAME_ID;
         evt.unlocked_count = summary.num_unlocked_achievements;
@@ -1211,11 +1206,6 @@ void RaEngine::set_options(bool encore_mode, bool unofficial_enabled,
         copy_cstr(evt.title, sizeof(evt.title),
                   game && game->title ? game->title : "Banjo-Kazooie");
         char desc[RA_MAX_DESC_LEN] = {};
-        std::snprintf(
-            desc, sizeof(desc),
-            "Casual Mode • %u of %u achievements unlocked (%u/%u pts)",
-            summary.num_unlocked_achievements, summary.num_core_achievements,
-            summary.points_unlocked, summary.points_core);
         if (offline_active_) {
           std::snprintf(
               desc, sizeof(desc),
@@ -1925,8 +1915,6 @@ void RaEngine::set_options(bool encore_mode, bool unofficial_enabled,
         std::move(url),
         std::move(post_data),
         std::move(content_type),
-        [callback, callback_data](const ra::net::HttpResponse& http_resp) {
-        if (!callback) {
         [self, gen, api_name, req_user, ach_id_str, game_hash, callback, callback_data](const ra::net::HttpResponse& http_resp) {
             if (!callback || gen != self->session_gen_) {
               return;
