@@ -255,6 +255,7 @@ RECOMP_HOOK("baMotor_80250C08") void ra_on_frame(void) {
       dt = 1.0f / 60.0f;
     }
 
+    ra_textures_begin_frame();
     ra_hud_sync_status(&s_status);
     ra_hud_tick(dt, ra_overlay_is_open());
     ra_overlay_tick(&s_status);

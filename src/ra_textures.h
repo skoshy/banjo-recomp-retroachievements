@@ -6,6 +6,7 @@
 
 void ra_textures_init(void);
 void ra_textures_shutdown(void);
+void ra_textures_begin_frame(void);
 
 RecompuiTextureHandle ra_textures_placeholder(void);
 

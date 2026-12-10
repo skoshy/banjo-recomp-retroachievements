@@ -177,4 +177,22 @@ if (RA_BUILD_TESTS)
         target_compile_options(ra_overlay_tests PRIVATE -Wall -Wextra -Wno-unused-parameter)
     endif()
     add_test(NAME ra_overlay_tests COMMAND ra_overlay_tests)
+
+    add_executable(ra_textures_tests
+        tests/test_textures.c
+        "${REPO_ROOT}/src/ra_textures.c"
+    )
+    target_include_directories(ra_textures_tests PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/host_stubs"
+        "${REPO_ROOT}/include"
+        "${REPO_ROOT}/src"
+    )
+    if (MSVC)
+        target_compile_definitions(ra_textures_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_compile_options(ra_textures_tests PRIVATE
+            -Wall -Wextra -Wno-unused-parameter
+            -include "${CMAKE_CURRENT_SOURCE_DIR}/tests/host_stubs/modding.h")
+    endif()
+    add_test(NAME ra_textures_tests COMMAND ra_textures_tests)
 endif()

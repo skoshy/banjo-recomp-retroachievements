@@ -33,6 +33,16 @@ static char g_input_texts[MAX_RESOURCES][MAX_INPUT_TEXT];
 static RecompuiResource g_user_input = RECOMPUI_NULL_RESOURCE;
 static RecompuiResource g_pass_input = RECOMPUI_NULL_RESOURCE;
 static RecompuiResource g_signin_btn = RECOMPUI_NULL_RESOURCE;
+static RecompuiResource g_filter_radio = RECOMPUI_NULL_RESOURCE;
+static unsigned long g_filter_radio_val = 0;
+
+static int g_open_context_calls = 0;
+static int g_total_set_text_calls = 0;
+static int g_total_set_bg_calls = 0;
+static int g_total_set_img_tex_calls = 0;
+static int g_mock_ach_enabled = 0;
+static int g_tex_ready_budget = -1;
+static int g_tex_get_calls = 0;
 
 static int g_login_calls = 0;
 static char g_last_login_user[RA_MAX_USERNAME_LEN];
@@ -72,6 +82,20 @@ void ra_textures_shutdown(void) {}
 RecompuiTextureHandle ra_textures_placeholder(void) { return 1; }
 RecompuiTextureHandle ra_textures_get(const char *badge_key, s32 *out_is_real) {
   (void)badge_key;
+  ++g_tex_get_calls;
+  if (g_tex_ready_budget >= 0) {
+    if (g_tex_ready_budget > 0) {
+      --g_tex_ready_budget;
+      if (out_is_real) {
+        *out_is_real = 1;
+      }
+      return 2;
+    }
+    if (out_is_real) {
+      *out_is_real = 0;
+    }
+    return 1;
+  }
   if (out_is_real) {
     *out_is_real = 1;
   }
@@ -80,7 +104,10 @@ RecompuiTextureHandle ra_textures_get(const char *badge_key, s32 *out_is_real) {
 
 /* --- recompui stubs --- */
 RecompuiContext recompui_create_context(void) { return 1; }
-void recompui_open_context(RecompuiContext context) { (void)context; }
+void recompui_open_context(RecompuiContext context) {
+  (void)context;
+  ++g_open_context_calls;
+}
 void recompui_close_context(RecompuiContext context) { (void)context; }
 RecompuiResource recompui_context_root(RecompuiContext context) {
   (void)context;
@@ -148,11 +175,13 @@ RecompuiResource recompui_create_labelradio(RecompuiContext context,
                                             RecompuiResource parent,
                                             const char **options,
                                             unsigned long num_options) {
+  RecompuiResource id = alloc_res();
   (void)context;
   (void)parent;
   (void)options;
   (void)num_options;
-  return alloc_res();
+  g_filter_radio = id;
+  return id;
 }
 RecompuiResource recompui_create_imageview(RecompuiContext context,
                                            RecompuiResource parent,
@@ -239,6 +268,7 @@ void recompui_set_background_color(RecompuiResource id,
                                    const RecompuiColor *color) {
   (void)id;
   (void)color;
+  ++g_total_set_bg_calls;
 }
 void recompui_set_border_color(RecompuiResource id,
                                const RecompuiColor *color) {
@@ -279,6 +309,7 @@ void recompui_set_align_items(RecompuiResource id,
 void recompui_set_text(RecompuiResource id, const char *text) {
   (void)id;
   (void)text;
+  ++g_total_set_text_calls;
 }
 void recompui_set_font_size(RecompuiResource id, float size,
                             RecompuiUnit unit) {
@@ -296,7 +327,9 @@ void recompui_set_gap(RecompuiResource id, float size, RecompuiUnit unit) {
   (void)unit;
 }
 unsigned long recompui_get_input_value_u32(RecompuiResource id) {
-  (void)id;
+  if (id == g_filter_radio) {
+    return g_filter_radio_val;
+  }
   return 0;
 }
 char *recompui_get_input_text(RecompuiResource id) {
@@ -304,8 +337,9 @@ char *recompui_get_input_text(RecompuiResource id) {
   return dup_str(g_input_texts[id]);
 }
 void recompui_set_input_value_u32(RecompuiResource id, unsigned long val) {
-  (void)id;
-  (void)val;
+  if (id == g_filter_radio) {
+    g_filter_radio_val = val;
+  }
 }
 void recompui_set_input_text(RecompuiResource id, const char *text) {
   TEST_CHECK(id < MAX_RESOURCES);
@@ -319,6 +353,7 @@ void recompui_set_imageview_texture(RecompuiResource id,
                                     RecompuiTextureHandle texture) {
   (void)id;
   (void)texture;
+  ++g_total_set_img_tex_calls;
 }
 void recompui_register_callback(RecompuiResource id,
                                 RecompuiEventHandler *handler, void *userdata) {
@@ -347,14 +382,57 @@ ra_i32 ra_ext_sync_now(void) { return 0; }
 ra_i32 ra_ext_start_offline_session(void) { return 0; }
 void ra_ext_clear_offline_ledger(void) {}
 ra_i32 ra_ext_get_achievement_count(ra_i32 filter) {
-  (void)filter;
-  return 0;
+  if (!g_mock_ach_enabled) {
+    return 0;
+  }
+  switch (filter) {
+  case RA_FILTER_ALL:
+    return 3;
+  case RA_FILTER_LOCKED:
+    return 2;
+  case RA_FILTER_UNLOCKED:
+    return 1;
+  case RA_FILTER_MISSABLE:
+    return 1;
+  default:
+    return 0;
+  }
 }
 ra_i32 ra_ext_get_achievement(ra_i32 filter, ra_i32 index,
                               RaAchievementEntry *out_entry) {
-  (void)filter;
-  (void)index;
-  (void)out_entry;
+  static const RaAchievementEntry kMock[3] = {
+      {101, 10, 3, RA_CAT_CORE, RA_TYPE_MISSABLE, 0, 500, 0, 0, "Missable Jiggy",
+       "Get it early", "", "b101", "b101_l"},
+      {102, 25, 3, RA_CAT_CORE, RA_TYPE_PROGRESSION, 1, 2500, 0, 0,
+       "Story Clear", "Beat Grunty", "", "b102", "b102_l"},
+      {103, 5, 3, RA_CAT_CORE, RA_TYPE_STANDARD, 0, 1200, 0, 0, "Honeycomb",
+       "Find a honeycomb", "", "b103", "b103_l"},
+  };
+  if (!g_mock_ach_enabled || !out_entry || index < 0) {
+    return 0;
+  }
+  if (filter == RA_FILTER_ALL && index < 3) {
+    *out_entry = kMock[index];
+    return 1;
+  }
+  if (filter == RA_FILTER_LOCKED) {
+    if (index == 0) {
+      *out_entry = kMock[0];
+      return 1;
+    }
+    if (index == 1) {
+      *out_entry = kMock[2];
+      return 1;
+    }
+  }
+  if (filter == RA_FILTER_UNLOCKED && index == 0) {
+    *out_entry = kMock[1];
+    return 1;
+  }
+  if (filter == RA_FILTER_MISSABLE && index == 0) {
+    *out_entry = kMock[0];
+    return 1;
+  }
   return 0;
 }
 ra_i32 ra_ext_consume_enter_press(ra_i32 armed) {
@@ -492,6 +570,61 @@ int main(void) {
   TEST_CHECK(g_login_calls == 1);
   printf("[PASS] simultaneous_click_and_enter_signs_in_once\n");
 
-  printf("All overlay login tests passed!\n");
+  /* 7. Filter switch only updates cards/pager without full header/summary rebuild. */
+  g_mock_ach_enabled = 1;
+  g_tex_ready_budget = -1;
+  memset(&st, 0, sizeof(st));
+  st.logged_in = 1;
+  st.game_loaded = 1;
+  st.num_core = 3;
+  st.num_unlocked = 1;
+  st.points_core = 40;
+  st.points_unlocked = 25;
+  snprintf(st.username, sizeof(st.username), "BanjoFan");
+  snprintf(st.game_title, sizeof(st.game_title), "Banjo-Kazooie");
+  snprintf(st.game_badge_key, sizeof(st.game_badge_key), "game_10210");
+  ra_overlay_tick(&st); /* initial full build */
+
+  g_open_context_calls = 0;
+  g_total_set_text_calls = 0;
+  g_total_set_bg_calls = 0;
+  g_filter_radio_val = RA_FILTER_UNLOCKED;
+  send_click(g_filter_radio);
+  ra_overlay_tick(&st);
+  TEST_CHECK(g_open_context_calls == 1);
+  /* 3 card texts (title, desc, meta) + 1 page label = 4 (no header/summary) */
+  TEST_CHECK(g_total_set_text_calls == 4);
+  TEST_CHECK(g_total_set_bg_calls == 1);
+  printf("[PASS] filter_switch_updates_only_cards_and_pager\n");
+
+  /* 8. Idle Achievements tab does not open UI context every frame. */
+  g_open_context_calls = 0;
+  g_total_set_text_calls = 0;
+  for (int f = 0; f < 8; ++f) {
+    ra_overlay_tick(&st);
+  }
+  TEST_CHECK(g_open_context_calls < 8);
+  TEST_CHECK(g_total_set_text_calls == 0);
+  printf("[PASS] idle_achievements_tab_skips_per_frame_context_lock\n");
+
+  /* 9. Deferred badge upgrades do not rebind placeholder while pending. */
+  g_tex_ready_budget = 1; /* 1 badge ready on frame 1, 2nd deferred to frame 2 */
+  g_total_set_img_tex_calls = 0;
+  g_filter_radio_val = RA_FILTER_LOCKED; /* 2 locked items: 101 and 103 */
+  send_click(g_filter_radio);
+  ra_overlay_tick(&st);
+  /* Frame 1: row 0 gets real tex (1), row 1 gets placeholder (1) = 2 binds */
+  TEST_CHECK(g_total_set_img_tex_calls == 2);
+
+  g_tex_ready_budget = 0; /* still waiting -> must NOT rebind placeholder */
+  ra_overlay_tick(&st);
+  TEST_CHECK(g_total_set_img_tex_calls == 2);
+
+  g_tex_ready_budget = 1; /* now ready -> upgrades row 1 once */
+  ra_overlay_tick(&st);
+  TEST_CHECK(g_total_set_img_tex_calls == 3);
+  printf("[PASS] deferred_badge_upgrades_without_placeholder_spam\n");
+
+  printf("All overlay login & optimization tests passed!\n");
   return 0;
 }

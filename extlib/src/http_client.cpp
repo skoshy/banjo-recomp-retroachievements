@@ -59,7 +59,7 @@ public:
     std::wstring wurl = utf8_to_wide(url);
     std::wstring wua = utf8_to_wide(user_agent);
     if (wua.empty()) {
-      wua = L"BanjoRecompRA/0.3.0";
+      wua = L"BanjoRecompRA/0.3.1";
     }
 
     URL_COMPONENTS uc{};

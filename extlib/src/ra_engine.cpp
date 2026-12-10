@@ -1795,11 +1795,12 @@ bool RaEngine::sync_now() {
     return true;
   }
 
-  std::vector<RaAchievementEntry> RaEngine::build_filtered_list(
-      int32_t filter) {
-    std::vector<RaAchievementEntry> entries;
+  void RaEngine::rebuild_all_filtered_lists() {
+    for (auto &vec : cached_filtered_entries_) {
+      vec.clear();
+    }
     if (!client_ || !rc_client_is_game_loaded(client_)) {
-      return entries;
+      return;
     }
 
     int category = unofficial_enabled_
@@ -1808,7 +1809,7 @@ bool RaEngine::sync_now() {
     rc_client_achievement_list_t *list = rc_client_create_achievement_list(
         client_, category, RC_CLIENT_ACHIEVEMENT_LIST_GROUPING_LOCK_STATE);
     if (!list) {
-      return entries;
+      return;
     }
 
     for (uint32_t b = 0; b < list->num_buckets; ++b) {
@@ -1822,32 +1823,6 @@ bool RaEngine::sync_now() {
             (ach->unlocked != RC_CLIENT_ACHIEVEMENT_UNLOCKED_NONE);
         const bool is_active =
             (ach->state == RC_CLIENT_ACHIEVEMENT_STATE_ACTIVE);
-        bool include = false;
-        switch (filter) {
-        case RA_FILTER_LOCKED:
-          include = !is_unlocked;
-          break;
-        case RA_FILTER_UNLOCKED:
-          include = is_unlocked;
-          break;
-        case RA_FILTER_ACTIVE:
-          include = is_active && !is_unlocked;
-          break;
-        case RA_FILTER_MISSABLE:
-          include = (ach->type == RC_CLIENT_ACHIEVEMENT_TYPE_MISSABLE);
-          break;
-        case RA_FILTER_PROGRESSION:
-          include = (ach->type == RC_CLIENT_ACHIEVEMENT_TYPE_PROGRESSION ||
-                     ach->type == RC_CLIENT_ACHIEVEMENT_TYPE_WIN);
-          break;
-        case RA_FILTER_ALL:
-        default:
-          include = true;
-          break;
-        }
-        if (!include) {
-          continue;
-        }
 
         RaAchievementEntry e{};
         e.id = ach->id;
@@ -1868,28 +1843,45 @@ bool RaEngine::sync_now() {
         std::string lkey = make_ach_badge_key(ach, true);
         copy_cstr(e.badge_key, sizeof(e.badge_key), bkey.c_str());
         copy_cstr(e.badge_locked_key, sizeof(e.badge_locked_key), lkey.c_str());
-        entries.push_back(e);
+
+        cached_filtered_entries_[RA_FILTER_ALL].push_back(e);
+        if (is_unlocked) {
+          cached_filtered_entries_[RA_FILTER_UNLOCKED].push_back(e);
+        } else {
+          cached_filtered_entries_[RA_FILTER_LOCKED].push_back(e);
+          if (is_active) {
+            cached_filtered_entries_[RA_FILTER_ACTIVE].push_back(e);
+          }
+        }
+        if (ach->type == RC_CLIENT_ACHIEVEMENT_TYPE_MISSABLE) {
+          cached_filtered_entries_[RA_FILTER_MISSABLE].push_back(e);
+        }
+        if (ach->type == RC_CLIENT_ACHIEVEMENT_TYPE_PROGRESSION ||
+            ach->type == RC_CLIENT_ACHIEVEMENT_TYPE_WIN) {
+          cached_filtered_entries_[RA_FILTER_PROGRESSION].push_back(e);
+        }
       }
     }
 
     rc_client_destroy_achievement_list(list);
-    return entries;
   }
 
   void RaEngine::invalidate_filtered_cache() {
     filter_cache_valid_ = false;
-    cached_filter_ = -1;
-    cached_filtered_entries_.clear();
+    for (auto &vec : cached_filtered_entries_) {
+      vec.clear();
+    }
   }
 
   const std::vector<RaAchievementEntry> &RaEngine::ensure_filtered_list(
       int32_t filter) {
-    if (!filter_cache_valid_ || cached_filter_ != filter) {
-      cached_filtered_entries_ = build_filtered_list(filter);
-      cached_filter_ = filter;
+    if (!filter_cache_valid_) {
+      rebuild_all_filtered_lists();
       filter_cache_valid_ = true;
     }
-    return cached_filtered_entries_;
+    int32_t idx =
+        (filter >= 0 && filter < RA_FILTER_COUNT) ? filter : RA_FILTER_ALL;
+    return cached_filtered_entries_[static_cast<size_t>(idx)];
   }
 
   int32_t RaEngine::get_filtered_achievement_count(int32_t filter) {

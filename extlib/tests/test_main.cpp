@@ -935,8 +935,11 @@ void test_filtered_cache_summary_and_http_reuse() {
     TEST_CHECK(engine.get_filtered_achievement_count(RA_FILTER_ALL) == 4);
     TEST_CHECK(engine.get_filtered_achievement_count(RA_FILTER_LOCKED) == 4);
     TEST_CHECK(engine.get_filtered_achievement_count(RA_FILTER_UNLOCKED) == 0);
+    TEST_CHECK(engine.get_filtered_achievement_count(RA_FILTER_ACTIVE) == 4);
     TEST_CHECK(engine.get_filtered_achievement_count(RA_FILTER_MISSABLE) == 1);
     TEST_CHECK(engine.get_filtered_achievement_count(RA_FILTER_PROGRESSION) == 1);
+    TEST_CHECK(engine.get_filtered_achievement_count(-1) == 4);
+    TEST_CHECK(engine.get_filtered_achievement_count(99) == 4);
     RaAchievementEntry e{};
     TEST_CHECK(engine.get_filtered_achievement(RA_FILTER_ALL, 0, e));
     TEST_CHECK(e.id == 9001 && e.unlocked == 0);
@@ -955,6 +958,8 @@ void test_filtered_cache_summary_and_http_reuse() {
   TEST_CHECK(st1.num_unlocked == 1 && st1.points_unlocked == 10);
   TEST_CHECK(engine.get_filtered_achievement_count(RA_FILTER_UNLOCKED) == 1);
   TEST_CHECK(engine.get_filtered_achievement_count(RA_FILTER_LOCKED) == 3);
+  TEST_CHECK(engine.get_filtered_achievement_count(RA_FILTER_ACTIVE) == 3);
+  TEST_CHECK(engine.get_filtered_achievement_count(RA_FILTER_ALL) == 4);
   RaAchievementEntry unlocked_entry{};
   TEST_CHECK(engine.get_filtered_achievement(RA_FILTER_UNLOCKED, 0, unlocked_entry));
   TEST_CHECK(unlocked_entry.id == 9001 && unlocked_entry.unlocked == 1);

@@ -3,7 +3,8 @@
 #include "ra_ipc.h"
 #include "ra_str.h"
 
-#define RA_TEX_CACHE_SLOTS 64
+#define RA_TEX_CACHE_SLOTS 256
+#define RA_TEX_MAX_UPLOADS_PER_FRAME 1
 
 typedef struct {
     u8 used;
@@ -15,6 +16,7 @@ typedef struct {
 static RecompuiTextureHandle s_placeholder_tex = 0;
 static RaTexSlot s_slots[RA_TEX_CACHE_SLOTS];
 static u32 s_lru_clock = 1;
+static s32 s_uploads_this_frame = 0;
 static u8 s_rgba_scratch[RA_BADGE_RGBA_BYTES];
 
 static void build_placeholder_rgba32(u8* buf) {
@@ -62,6 +64,7 @@ void ra_textures_init(void) {
         ra_memzero(&s_slots[i], sizeof(s_slots[i]));
     }
     s_lru_clock = 1;
+    s_uploads_this_frame = 0;
     build_placeholder_rgba32(s_rgba_scratch);
     s_placeholder_tex = recompui_create_texture_rgba32(s_rgba_scratch, RA_BADGE_DIM, RA_BADGE_DIM);
 }
@@ -78,6 +81,11 @@ void ra_textures_shutdown(void) {
         recompui_destroy_texture(s_placeholder_tex);
         s_placeholder_tex = 0;
     }
+    s_uploads_this_frame = 0;
+}
+
+void ra_textures_begin_frame(void) {
+    s_uploads_this_frame = 0;
 }
 
 RecompuiTextureHandle ra_textures_placeholder(void) {
@@ -116,6 +124,10 @@ RecompuiTextureHandle ra_textures_get(const char* badge_key, s32* out_is_real) {
         }
     }
 
+    if (s_uploads_this_frame >= RA_TEX_MAX_UPLOADS_PER_FRAME) {
+        return s_placeholder_tex;
+    }
+
     fetch_res = ra_ext_fetch_badge_rgba32(badge_key, s_rgba_scratch);
     if (fetch_res != RA_BADGE_FETCH_READY) {
         return s_placeholder_tex;
@@ -132,6 +144,7 @@ RecompuiTextureHandle ra_textures_get(const char* badge_key, s32* out_is_real) {
     s_slots[free_idx].last_used_tick = s_lru_clock++;
     ra_strcpy_cap(s_slots[free_idx].key, RA_MAX_BADGE_KEY_LEN, badge_key);
     s_slots[free_idx].handle = recompui_create_texture_rgba32(s_rgba_scratch, RA_BADGE_DIM, RA_BADGE_DIM);
+    s_uploads_this_frame++;
 
     if (out_is_real) {
         *out_is_real = 1;

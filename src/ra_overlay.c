@@ -35,11 +35,19 @@ typedef struct {
   RecompuiResource progress;
   char badge_key[RA_MAX_BADGE_KEY_LEN];
   s32 badge_ready;
+  u32 shown_id;
+  s32 shown_unlocked;
+  s32 shown_visible;
+  s32 shown_progress_vis;
+  char shown_progress[64];
 } RaCardRow;
 
 static RecompuiContext s_ctx = RECOMPUI_NULL_CONTEXT;
 static s32 s_is_open = 0;
 static s32 s_dirty = 1;
+static s32 s_dirty_cards = 0;
+static u32 s_filter_poll_div = 0;
+static s32 s_last_empty_vis = -1;
 static s32 s_active_tab = RA_TAB_ACHIEVEMENTS;
 static s32 s_filter = RA_FILTER_ALL;
 static s32 s_page = 0;
@@ -213,6 +221,11 @@ void ra_overlay_init(void) {
   ra_memzero(s_game_icon_key, sizeof(s_game_icon_key));
   ra_memzero(s_last_rp_hdr, sizeof(s_last_rp_hdr));
   ra_memzero(s_rows, sizeof(s_rows));
+  for (i = 0; i < RA_CARDS_PER_PAGE; i++) {
+    s_rows[i].shown_unlocked = -1;
+    s_rows[i].shown_visible = -1;
+    s_rows[i].shown_progress_vis = -1;
+  }
   ra_memzero(saved_user, sizeof(saved_user));
 
   s_ctx = recompui_create_context();
@@ -577,6 +590,7 @@ s32 ra_overlay_consume_test_notifs_request(void) {
 
 static void refresh_badge_slot(RecompuiResource img_res, const char *key,
                                char *stored_key, s32 *stored_ready) {
+  s32 key_changed;
   if (!key || key[0] == '\0') {
     if (stored_key[0] != '\0') {
       stored_key[0] = '\0';
@@ -585,20 +599,20 @@ static void refresh_badge_slot(RecompuiResource img_res, const char *key,
     }
     return;
   }
-  if (ra_strcmp(stored_key, key) != 0 || !(*stored_ready)) {
+  key_changed = (ra_strcmp(stored_key, key) != 0);
+  if (key_changed || !(*stored_ready)) {
     s32 ready = 0;
     RecompuiTextureHandle tex = ra_textures_get(key, &ready);
     ra_strcpy_cap(stored_key, RA_MAX_BADGE_KEY_LEN, key);
     *stored_ready = ready;
-    recompui_set_imageview_texture(img_res, tex);
+    if (key_changed || ready) {
+      recompui_set_imageview_texture(img_res, tex);
+    }
   }
 }
 
 static void rebuild_overlay_ui_locked(const RaStatusSnapshot *st) {
   char buf[384];
-  s32 total_filtered = 0;
-  s32 total_pages = 1;
-  s32 start_idx;
   s32 i;
 
   /* Header */
@@ -804,9 +818,18 @@ static void rebuild_overlay_ui_locked(const RaStatusSnapshot *st) {
               "reload.");
     recompui_set_text(s_summary_badge, "");
     recompui_set_width(s_summary_fill, 0.0f, UNIT_PERCENT);
-    recompui_set_display(s_empty_label, DISPLAY_NONE);
+    if (s_last_empty_vis != 0) {
+      recompui_set_display(s_empty_label, DISPLAY_NONE);
+      s_last_empty_vis = 0;
+    }
     for (i = 0; i < RA_CARDS_PER_PAGE; i++) {
-      recompui_set_display(s_rows[i].card, DISPLAY_NONE);
+      if (s_rows[i].shown_visible != 0) {
+        recompui_set_display(s_rows[i].card, DISPLAY_NONE);
+        s_rows[i].shown_visible = 0;
+      }
+      s_rows[i].shown_id = 0;
+      s_rows[i].badge_key[0] = '\0';
+      s_rows[i].badge_ready = 0;
     }
     recompui_set_text(s_page_label, "Page 1 of 1");
     return;
@@ -843,6 +866,16 @@ static void rebuild_overlay_ui_locked(const RaStatusSnapshot *st) {
       recompui_set_text(s_summary_badge, "IN PROGRESS");
     }
   }
+}
+
+static void rebuild_achievement_cards_locked(const RaStatusSnapshot *st) {
+  char buf[384];
+  s32 total_filtered = 0;
+  s32 total_pages = 1;
+  s32 start_idx;
+  s32 empty_vis;
+  s32 i;
+  (void)st;
 
   total_filtered = ra_ext_get_achievement_count(s_filter);
   total_pages = (total_filtered + RA_CARDS_PER_PAGE - 1) / RA_CARDS_PER_PAGE;
@@ -856,8 +889,12 @@ static void rebuild_overlay_ui_locked(const RaStatusSnapshot *st) {
     s_page = 0;
   }
 
-  recompui_set_display(s_empty_label,
-                       total_filtered == 0 ? DISPLAY_BLOCK : DISPLAY_NONE);
+  empty_vis = (total_filtered == 0) ? 1 : 0;
+  if (s_last_empty_vis != empty_vis) {
+    recompui_set_display(s_empty_label,
+                         empty_vis ? DISPLAY_BLOCK : DISPLAY_NONE);
+    s_last_empty_vis = empty_vis;
+  }
 
   start_idx = s_page * RA_CARDS_PER_PAGE;
   for (i = 0; i < RA_CARDS_PER_PAGE; i++) {
@@ -866,59 +903,88 @@ static void rebuild_overlay_ui_locked(const RaStatusSnapshot *st) {
     if (idx < total_filtered && ra_ext_get_achievement(s_filter, idx, &entry)) {
       const char *bkey =
           entry.unlocked ? entry.badge_key : entry.badge_locked_key;
-      char meta_buf[128];
+      s32 id_changed = (s_rows[i].shown_id != entry.id);
+      s32 unlock_changed = (s_rows[i].shown_unlocked != entry.unlocked);
+      s32 prog_vis =
+          (!entry.unlocked && entry.measured_progress[0] != '\0') ? 1 : 0;
 
-      recompui_set_background_color(
-          s_rows[i].card, entry.unlocked ? &COL_CARD_UNLK : &COL_CARD_LOCK);
-      recompui_set_border_color(s_rows[i].card,
-                                entry.unlocked ? &COL_GOLD : &COL_BORDER_DIM);
+      if (unlock_changed) {
+        recompui_set_background_color(
+            s_rows[i].card, entry.unlocked ? &COL_CARD_UNLK : &COL_CARD_LOCK);
+        recompui_set_border_color(s_rows[i].card,
+                                  entry.unlocked ? &COL_GOLD : &COL_BORDER_DIM);
+        recompui_set_color(s_rows[i].title,
+                           entry.unlocked ? &COL_GOLD : &COL_TEXT_WHITE);
+        recompui_set_color(s_rows[i].meta,
+                           entry.unlocked ? &COL_EMERALD : &COL_GOLD);
+      }
 
-      recompui_set_text(s_rows[i].title, entry.title);
-      recompui_set_color(s_rows[i].title,
-                         entry.unlocked ? &COL_GOLD : &COL_TEXT_WHITE);
-      recompui_set_text(s_rows[i].desc, entry.description);
+      if (id_changed) {
+        recompui_set_text(s_rows[i].title, entry.title);
+        recompui_set_text(s_rows[i].desc, entry.description);
+      }
 
-      ra_memzero(meta_buf, sizeof(meta_buf));
-      ra_append_u32(meta_buf, sizeof(meta_buf), entry.points);
-      ra_strcat_cap(meta_buf, sizeof(meta_buf), " pts");
-      if (entry.unlocked) {
-        ra_strcat_cap(meta_buf, sizeof(meta_buf), "  •  UNLOCKED");
+      if (id_changed || unlock_changed) {
+        char meta_buf[128];
+        ra_memzero(meta_buf, sizeof(meta_buf));
+        ra_append_u32(meta_buf, sizeof(meta_buf), entry.points);
+        ra_strcat_cap(meta_buf, sizeof(meta_buf), " pts");
+        if (entry.unlocked) {
+          ra_strcat_cap(meta_buf, sizeof(meta_buf), "  •  UNLOCKED");
+        }
+        if (entry.ach_type == RA_TYPE_PROGRESSION) {
+          ra_strcat_cap(meta_buf, sizeof(meta_buf), "  •  Progression");
+        } else if (entry.ach_type == RA_TYPE_WIN) {
+          ra_strcat_cap(meta_buf, sizeof(meta_buf), "  •  Win Condition");
+        } else if (entry.ach_type == RA_TYPE_MISSABLE) {
+          ra_strcat_cap(meta_buf, sizeof(meta_buf), "  •  Missable");
+        }
+        if (entry.category == RA_CAT_UNOFFICIAL) {
+          ra_strcat_cap(meta_buf, sizeof(meta_buf), "  •  Unofficial");
+        }
+        if (entry.rarity_x100 > 0) {
+          ra_strcat_cap(meta_buf, sizeof(meta_buf), "  •  ");
+          ra_append_x100(meta_buf, sizeof(meta_buf), entry.rarity_x100);
+          ra_strcat_cap(meta_buf, sizeof(meta_buf), "%");
+        }
+        recompui_set_text(s_rows[i].meta, meta_buf);
       }
-      if (entry.ach_type == RA_TYPE_PROGRESSION) {
-        ra_strcat_cap(meta_buf, sizeof(meta_buf), "  •  Progression");
-      } else if (entry.ach_type == RA_TYPE_WIN) {
-        ra_strcat_cap(meta_buf, sizeof(meta_buf), "  •  Win Condition");
-      } else if (entry.ach_type == RA_TYPE_MISSABLE) {
-        ra_strcat_cap(meta_buf, sizeof(meta_buf), "  •  Missable");
-      }
-      if (entry.category == RA_CAT_UNOFFICIAL) {
-        ra_strcat_cap(meta_buf, sizeof(meta_buf), "  •  Unofficial");
-      }
-      if (entry.rarity_x100 > 0) {
-        ra_strcat_cap(meta_buf, sizeof(meta_buf), "  •  ");
-        ra_append_x100(meta_buf, sizeof(meta_buf), entry.rarity_x100);
-        ra_strcat_cap(meta_buf, sizeof(meta_buf), "%");
-      }
-      recompui_set_text(s_rows[i].meta, meta_buf);
-      recompui_set_color(s_rows[i].meta,
-                         entry.unlocked ? &COL_EMERALD : &COL_GOLD);
 
-      if (!entry.unlocked && entry.measured_progress[0] != '\0') {
+      if (prog_vis) {
         char pbuf[64];
         ra_memzero(pbuf, sizeof(pbuf));
         ra_strcpy_cap(pbuf, sizeof(pbuf), "Progress: ");
         ra_strcat_cap(pbuf, sizeof(pbuf), entry.measured_progress);
-        recompui_set_text(s_rows[i].progress, pbuf);
-        recompui_set_display(s_rows[i].progress, DISPLAY_BLOCK);
-      } else {
+        if (s_rows[i].shown_progress_vis != 1 ||
+            ra_strcmp(s_rows[i].shown_progress, pbuf) != 0) {
+          recompui_set_text(s_rows[i].progress, pbuf);
+          ra_strcpy_cap(s_rows[i].shown_progress,
+                        sizeof(s_rows[i].shown_progress), pbuf);
+        }
+        if (s_rows[i].shown_progress_vis != 1) {
+          recompui_set_display(s_rows[i].progress, DISPLAY_BLOCK);
+          s_rows[i].shown_progress_vis = 1;
+        }
+      } else if (s_rows[i].shown_progress_vis != 0) {
         recompui_set_display(s_rows[i].progress, DISPLAY_NONE);
+        s_rows[i].shown_progress_vis = 0;
+        s_rows[i].shown_progress[0] = '\0';
       }
 
       refresh_badge_slot(s_rows[i].badge, bkey, s_rows[i].badge_key,
                          &s_rows[i].badge_ready);
-      recompui_set_display(s_rows[i].card, DISPLAY_FLEX);
+      if (s_rows[i].shown_visible != 1) {
+        recompui_set_display(s_rows[i].card, DISPLAY_FLEX);
+        s_rows[i].shown_visible = 1;
+      }
+      s_rows[i].shown_id = entry.id;
+      s_rows[i].shown_unlocked = entry.unlocked;
     } else {
-      recompui_set_display(s_rows[i].card, DISPLAY_NONE);
+      if (s_rows[i].shown_visible != 0) {
+        recompui_set_display(s_rows[i].card, DISPLAY_NONE);
+        s_rows[i].shown_visible = 0;
+      }
+      s_rows[i].shown_id = 0;
       s_rows[i].badge_key[0] = '\0';
       s_rows[i].badge_ready = 0;
     }
@@ -989,15 +1055,15 @@ void ra_overlay_tick(const RaStatusSnapshot *status) {
     s_dirty = 1;
   } else if (action == RA_ACT_FILTER_CHANGED) {
     s_page = 0;
-    s_dirty = 1;
+    s_dirty_cards = 1;
   } else if (action == RA_ACT_PREV_PAGE) {
     if (s_page > 0) {
       s_page--;
-      s_dirty = 1;
+      s_dirty_cards = 1;
     }
   } else if (action == RA_ACT_NEXT_PAGE) {
     s_page++;
-    s_dirty = 1;
+    s_dirty_cards = 1;
   } else if (action == RA_ACT_RELOAD_GAME) {
     ra_ext_reload_game();
     s_dirty = 1;
@@ -1046,45 +1112,68 @@ void ra_overlay_tick(const RaStatusSnapshot *status) {
     s_dirty = 1;
   }
 
-          {
-            s32 need_poll_ach =
-                (status->logged_in && s_active_tab == RA_TAB_ACHIEVEMENTS);
-            s32 need_game_icon =
-                (s_game_icon_key[0] != '\0' && !s_game_icon_ready);
-            if (s_dirty || need_poll_ach || need_game_icon) {
-              recompui_open_context(s_ctx);
-              if (need_poll_ach) {
-                s32 cur_filter =
-                    (s32)recompui_get_input_value_u32(s_filter_radio);
-                if (cur_filter >= 0 && cur_filter < RA_FILTER_COUNT &&
-                    cur_filter != s_filter) {
-                  s_filter = cur_filter;
-                  s_page = 0;
-                  s_dirty = 1;
-                }
-              }
-              if (s_dirty) {
-                s_dirty = 0;
-                rebuild_overlay_ui_locked(status);
-              } else {
-                /* Upgrade any placeholder badges that finished downloading in
-                 * the background */
-                if (need_game_icon) {
-                  refresh_badge_slot(s_game_icon, s_game_icon_key,
-                                     s_game_icon_key, &s_game_icon_ready);
-                }
-                if (need_poll_ach && status->game_loaded) {
-                  for (i = 0; i < RA_CARDS_PER_PAGE; i++) {
-                    if (s_rows[i].badge_key[0] != '\0' &&
-                        !s_rows[i].badge_ready) {
-                      refresh_badge_slot(s_rows[i].badge, s_rows[i].badge_key,
-                                         s_rows[i].badge_key,
-                                         &s_rows[i].badge_ready);
-                    }
-                  }
-                }
-              }
-              recompui_close_context(s_ctx);
+  {
+    s32 need_poll_ach =
+        (status->logged_in && s_active_tab == RA_TAB_ACHIEVEMENTS);
+    s32 poll_filter_now =
+        (need_poll_ach && ((s_filter_poll_div++ & 3U) == 0U));
+    s32 need_game_icon = (s_game_icon_key[0] != '\0' && !s_game_icon_ready);
+    s32 has_pending_badges = need_game_icon;
+    if (!has_pending_badges && need_poll_ach && status->game_loaded) {
+      for (i = 0; i < RA_CARDS_PER_PAGE; i++) {
+        if (s_rows[i].shown_visible == 1 && s_rows[i].badge_key[0] != '\0' &&
+            !s_rows[i].badge_ready) {
+          has_pending_badges = 1;
+          break;
+        }
+      }
+    }
+    if (s_dirty || s_dirty_cards || has_pending_badges || poll_filter_now) {
+      recompui_open_context(s_ctx);
+      if (poll_filter_now) {
+        s32 cur_filter = (s32)recompui_get_input_value_u32(s_filter_radio);
+        if (cur_filter >= 0 && cur_filter < RA_FILTER_COUNT &&
+            cur_filter != s_filter) {
+          s_filter = cur_filter;
+          s_page = 0;
+          s_dirty_cards = 1;
+        }
+      }
+      if (s_dirty) {
+        s_dirty = 0;
+        s_dirty_cards = 0;
+        rebuild_overlay_ui_locked(status);
+        if (status->logged_in && s_active_tab == RA_TAB_ACHIEVEMENTS &&
+            status->game_loaded) {
+          rebuild_achievement_cards_locked(status);
+        }
+      } else if (s_dirty_cards) {
+        s_dirty_cards = 0;
+        if (need_game_icon) {
+          refresh_badge_slot(s_game_icon, s_game_icon_key, s_game_icon_key,
+                             &s_game_icon_ready);
+        }
+        if (need_poll_ach && status->game_loaded) {
+          rebuild_achievement_cards_locked(status);
+        }
+      } else {
+        /* Upgrade any placeholder badges that finished downloading or were
+         * waiting for the per-frame upload budget */
+        if (need_game_icon) {
+          refresh_badge_slot(s_game_icon, s_game_icon_key, s_game_icon_key,
+                             &s_game_icon_ready);
+        }
+        if (need_poll_ach && status->game_loaded) {
+          for (i = 0; i < RA_CARDS_PER_PAGE; i++) {
+            if (s_rows[i].shown_visible == 1 &&
+                s_rows[i].badge_key[0] != '\0' && !s_rows[i].badge_ready) {
+              refresh_badge_slot(s_rows[i].badge, s_rows[i].badge_key,
+                                 s_rows[i].badge_key, &s_rows[i].badge_ready);
             }
           }
+        }
+      }
+      recompui_close_context(s_ctx);
+    }
+  }
         }
