@@ -14,3 +14,10 @@ recomp-test/
 *.exp
 *.pdb
 tools/
+*.z64
+*.n64
+*.v64
+*.rom
+ra_session.json
+pending_ledger.json
+.env

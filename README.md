@@ -89,7 +89,7 @@ All options can be customized live in Banjo: Recompiled's **Mod Config** menu:
 ### Build & Test
 
 ```bash
-git clone --recursive https://github.com/BanjoRecomp/banjo-recomp-retroachievements.git
+git clone --recursive https://github.com/skoshy/banjo-recomp-retroachievements.git
 cd banjo-recomp-retroachievements
 
 # Build native extlib, run unit/integration tests, build mod.elf, and package .nrm (if RecompModTool is available)
