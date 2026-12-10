@@ -120,6 +120,8 @@ private:
   std::string rewrite_media_url(const std::string &url) const;
 
   std::vector<RaAchievementEntry> build_filtered_list(int32_t filter);
+  void invalidate_filtered_cache();
+  const std::vector<RaAchievementEntry> &ensure_filtered_list(int32_t filter);
   void push_event(const RaUiEvent &evt);
   void enforce_casual_mode();
 
@@ -173,6 +175,13 @@ private:
   std::deque<RaUiEvent> event_queue_;
   std::vector<RaChallengeEntry> active_challenges_;
   RaProgressInfo progress_info_{};
+
+  int32_t cached_filter_ = -1;
+  bool filter_cache_valid_ = false;
+  std::vector<RaAchievementEntry> cached_filtered_entries_;
+
+  rc_client_user_game_summary_t cached_summary_{};
+  bool summary_dirty_ = true;
 };
 
 } // namespace ra

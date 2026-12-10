@@ -1004,35 +1004,43 @@ static void rebuild_overlay_ui_locked(const RaStatusSnapshot *st) {
         s_dirty = 1;
       }
 
-      recompui_open_context(s_ctx);
-      if (status->logged_in && s_active_tab == RA_TAB_ACHIEVEMENTS) {
-        s32 cur_filter = (s32)recompui_get_input_value_u32(s_filter_radio);
-        if (cur_filter >= 0 && cur_filter < RA_FILTER_COUNT &&
-            cur_filter != s_filter) {
-          s_filter = cur_filter;
-          s_page = 0;
-          s_dirty = 1;
-        }
-      }
-      if (s_dirty) {
-        s_dirty = 0;
-        rebuild_overlay_ui_locked(status);
-      } else {
-        /* Upgrade any placeholder badges that finished downloading in the
-         * background */
-        if (s_game_icon_key[0] != '\0' && !s_game_icon_ready) {
-          refresh_badge_slot(s_game_icon, s_game_icon_key, s_game_icon_key,
-                             &s_game_icon_ready);
-        }
-        if (s_active_tab == RA_TAB_ACHIEVEMENTS && status->logged_in &&
-            status->game_loaded) {
-          for (i = 0; i < RA_CARDS_PER_PAGE; i++) {
-            if (s_rows[i].badge_key[0] != '\0' && !s_rows[i].badge_ready) {
-              refresh_badge_slot(s_rows[i].badge, s_rows[i].badge_key,
-                                 s_rows[i].badge_key, &s_rows[i].badge_ready);
+      {
+        s32 need_poll_ach =
+            (status->logged_in && s_active_tab == RA_TAB_ACHIEVEMENTS);
+        s32 need_game_icon =
+            (s_game_icon_key[0] != '\0' && !s_game_icon_ready);
+        if (s_dirty || need_poll_ach || need_game_icon) {
+          recompui_open_context(s_ctx);
+          if (need_poll_ach) {
+            s32 cur_filter = (s32)recompui_get_input_value_u32(s_filter_radio);
+            if (cur_filter >= 0 && cur_filter < RA_FILTER_COUNT &&
+                cur_filter != s_filter) {
+              s_filter = cur_filter;
+              s_page = 0;
+              s_dirty = 1;
             }
           }
+          if (s_dirty) {
+            s_dirty = 0;
+            rebuild_overlay_ui_locked(status);
+          } else {
+            /* Upgrade any placeholder badges that finished downloading in the
+             * background */
+            if (need_game_icon) {
+              refresh_badge_slot(s_game_icon, s_game_icon_key, s_game_icon_key,
+                                 &s_game_icon_ready);
+            }
+            if (need_poll_ach && status->game_loaded) {
+              for (i = 0; i < RA_CARDS_PER_PAGE; i++) {
+                if (s_rows[i].badge_key[0] != '\0' && !s_rows[i].badge_ready) {
+                  refresh_badge_slot(s_rows[i].badge, s_rows[i].badge_key,
+                                     s_rows[i].badge_key,
+                                     &s_rows[i].badge_ready);
+                }
+              }
+            }
+          }
+          recompui_close_context(s_ctx);
         }
       }
-      recompui_close_context(s_ctx);
     }

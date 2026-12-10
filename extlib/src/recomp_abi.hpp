@@ -168,9 +168,7 @@ inline void write_mips_string(uint8_t* rdram, uint32_t vaddr, size_t cap, const 
     for (; i + 1 < cap && src[i] != '\0'; ++i) {
         rdram[(phys + static_cast<uint32_t>(i)) ^ 3u] = static_cast<uint8_t>(src[i]);
     }
-    for (; i < cap; ++i) {
-        rdram[(phys + static_cast<uint32_t>(i)) ^ 3u] = 0;
-    }
+    rdram[(phys + static_cast<uint32_t>(i)) ^ 3u] = 0;
 }
 
 inline void write_mips_bytes(uint8_t* rdram, uint32_t vaddr, const uint8_t* src, size_t len) {

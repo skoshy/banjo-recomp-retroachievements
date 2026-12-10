@@ -811,12 +811,173 @@ void test_end_to_end_via_recomp_abi() {
               server.total_requests());
 }
 
+void test_badge_async_disk_and_generation_guard() {
+  std::printf("[TEST] Async disk badge cache & generation guard...\n");
+  std::filesystem::path tmp_dir =
+      std::filesystem::temp_directory_path() / "banjo_ra_badge_async_test";
+  std::error_code ec;
+  std::filesystem::remove_all(tmp_dir, ec);
+  std::filesystem::create_directories(tmp_dir, ec);
+
+  const auto png = make_test_png_4x4();
+  {
+    std::ofstream out(tmp_dir / "a_90001.img", std::ios::binary | std::ios::trunc);
+    out.write(reinterpret_cast<const char *>(png.data()),
+              static_cast<std::streamsize>(png.size()));
+  }
+
+  ra::net::HttpClient http;
+  http.start("BanjoRecompRA/" RA_MOD_VERSION_STR " (Test) rcheevos/12.5.0");
+
+  ra::media::BadgeCache cache;
+  cache.configure(tmp_dir, &http);
+
+  // Request with an unreachable URL: must resolve asynchronously from disk with 0 HTTP.
+  cache.request_badge("a_90001", "http://127.0.0.1:1/unreachable.png");
+
+  std::array<uint8_t, RA_BADGE_RGBA_BYTES> rgba{};
+  RaBadgeFetchResult res = RA_BADGE_FETCH_PENDING;
+  auto start = std::chrono::steady_clock::now();
+  while (std::chrono::duration_cast<std::chrono::milliseconds>(
+             std::chrono::steady_clock::now() - start)
+             .count() < 3000) {
+    res = cache.try_copy_rgba32("a_90001", rgba.data());
+    if (res != RA_BADGE_FETCH_PENDING) {
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  TEST_CHECK(res == RA_BADGE_FETCH_READY);
+  TEST_CHECK(rgba[0] == 244 && rgba[1] == 196 && rgba[2] == 48 &&
+             rgba[3] == 255);
+
+  // Clear memory and request again from disk to confirm generation bump works.
+  cache.clear_memory();
+  TEST_CHECK(cache.try_copy_rgba32("a_90001", rgba.data()) ==
+             RA_BADGE_FETCH_FAILED);
+  cache.request_badge("a_90001", "http://127.0.0.1:1/unreachable.png");
+  start = std::chrono::steady_clock::now();
+  while (std::chrono::duration_cast<std::chrono::milliseconds>(
+             std::chrono::steady_clock::now() - start)
+             .count() < 3000) {
+    res = cache.try_copy_rgba32("a_90001", rgba.data());
+    if (res != RA_BADGE_FETCH_PENDING) {
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  TEST_CHECK(res == RA_BADGE_FETCH_READY);
+
+  // Generation guard: clearing memory immediately after a request must drop stale entry.
+  cache.request_badge("a_missing", "http://127.0.0.1:1/missing.png");
+  cache.clear_memory();
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  TEST_CHECK(cache.try_copy_rgba32("a_missing", rgba.data()) ==
+             RA_BADGE_FETCH_FAILED);
+
+  http.stop();
+  std::filesystem::remove_all(tmp_dir, ec);
+  std::printf("[PASS] Async disk badge cache & generation guard verified.\n");
+}
+
+void test_filtered_cache_summary_and_http_reuse() {
+  std::printf("[TEST] Filtered achievement cache, summary cache, & HTTP handle reuse...\n");
+  MockRaHttpServer server;
+  TEST_CHECK(server.start());
+  std::filesystem::path tmp_dir =
+      std::filesystem::temp_directory_path() / "banjo_ra_cache_reuse_test";
+  std::error_code ec;
+  std::filesystem::remove_all(tmp_dir, ec);
+  std::filesystem::create_directories(tmp_dir, ec);
+
+  std::vector<uint8_t> rdram(32u * 1024u * 1024u, 0);
+  ra::RaEngine engine;
+  TEST_CHECK(engine.init(tmp_dir, server.base_url(), server.base_url()));
+  engine.set_options(false, false, false, true);
+
+  auto wait_until = [&](auto pred, bool paused = false, int timeout_ms = 5000) -> bool {
+    auto start = std::chrono::steady_clock::now();
+    while (std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now() - start)
+               .count() < timeout_ms) {
+      engine.tick(rdram.data(), paused);
+      if (pred()) {
+        return true;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    return false;
+  };
+
+  engine.login_with_password("BanjoTester", "Pass123");
+  TEST_CHECK(wait_until([&] {
+    auto st = engine.get_status();
+    return st.logged_in == 1 && st.game_loaded == 1;
+  }));
+
+  auto st0 = engine.get_status();
+  TEST_CHECK(st0.num_core == 4 && st0.num_unlocked == 0);
+  TEST_CHECK(st0.points_core == 55 && st0.points_unlocked == 0);
+
+  // Repeated queries while paused hit the filtered list cache cleanly.
+  for (int pass = 0; pass < 3; ++pass) {
+    engine.tick(rdram.data(), true);
+    TEST_CHECK(engine.get_filtered_achievement_count(RA_FILTER_ALL) == 4);
+    TEST_CHECK(engine.get_filtered_achievement_count(RA_FILTER_LOCKED) == 4);
+    TEST_CHECK(engine.get_filtered_achievement_count(RA_FILTER_UNLOCKED) == 0);
+    TEST_CHECK(engine.get_filtered_achievement_count(RA_FILTER_MISSABLE) == 1);
+    TEST_CHECK(engine.get_filtered_achievement_count(RA_FILTER_PROGRESSION) == 1);
+    RaAchievementEntry e{};
+    TEST_CHECK(engine.get_filtered_achievement(RA_FILTER_ALL, 0, e));
+    TEST_CHECK(e.id == 9001 && e.unlocked == 0);
+  }
+
+  // Baseline + trigger achievement 9001 (10 pts) -> invalidates filtered & summary caches.
+  for (int f = 0; f < 2; ++f) {
+    engine.tick(rdram.data(), false);
+  }
+  rdram[0x000100u] = 1;
+  TEST_CHECK(wait_until([&] {
+    return server.award_requests() == 1 && engine.get_status().num_unlocked == 1;
+  }));
+
+  auto st1 = engine.get_status();
+  TEST_CHECK(st1.num_unlocked == 1 && st1.points_unlocked == 10);
+  TEST_CHECK(engine.get_filtered_achievement_count(RA_FILTER_UNLOCKED) == 1);
+  TEST_CHECK(engine.get_filtered_achievement_count(RA_FILTER_LOCKED) == 3);
+  RaAchievementEntry unlocked_entry{};
+  TEST_CHECK(engine.get_filtered_achievement(RA_FILTER_UNLOCKED, 0, unlocked_entry));
+  TEST_CHECK(unlocked_entry.id == 9001 && unlocked_entry.unlocked == 1);
+
+  // Logout resets summary, then re-login reuses the same HTTP worker sessions.
+  engine.logout();
+  auto st_out = engine.get_status();
+  TEST_CHECK(st_out.logged_in == 0 && st_out.num_unlocked == 0 &&
+             st_out.points_unlocked == 0);
+
+  engine.login_with_password("BanjoTester", "Pass123");
+  TEST_CHECK(wait_until([&] {
+    auto st = engine.get_status();
+    return st.logged_in == 1 && st.game_loaded == 1;
+  }));
+
+  TEST_CHECK(server.invalid_ua_count() == 0);
+  TEST_CHECK(server.hardcore_flag_count() == 0);
+
+  engine.shutdown();
+  server.stop();
+  std::filesystem::remove_all(tmp_dir, ec);
+  std::printf("[PASS] Filtered cache, summary cache, & HTTP handle reuse verified.\n");
+}
+
 } // namespace
 
 int main() {
   test_abi_and_dlopen();
   test_mips_memory_and_casual_guards();
   test_end_to_end_via_recomp_abi();
+  test_badge_async_disk_and_generation_guard();
+  test_filtered_cache_summary_and_http_reuse();
   std::printf("\nALL RETROACHIEVEMENTS EXTLIB TESTS PASSED!\n");
   return 0;
 }

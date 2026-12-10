@@ -232,6 +232,8 @@ bool RaEngine::init(const std::filesystem::path &data_dir,
   badge_cache_.configure(data_dir_ / "retroachievements" / "badges", &http_);
 
   refresh_offline_status_cache();
+  invalidate_filtered_cache();
+  summary_dirty_ = true;
   initialized_ = true;
   return true;
 }
@@ -253,6 +255,9 @@ void RaEngine::shutdown() {
   active_challenges_.clear();
   progress_info_ = {};
   cached_rp_.clear();
+  invalidate_filtered_cache();
+  cached_summary_ = {};
+  summary_dirty_ = true;
   active_rdram_ = nullptr;
   active_username_.clear();
   logging_in_ = false;
@@ -274,6 +279,9 @@ void RaEngine::enforce_casual_mode() {
 
 void RaEngine::set_options(bool encore_mode, bool unofficial_enabled,
                            bool debug_logging, bool offline_enabled) {
+    const bool list_affecting_changed =
+        (encore_enabled_ != encore_mode) ||
+        (unofficial_enabled_ != unofficial_enabled);
     encore_enabled_ = encore_mode;
     unofficial_enabled_ = unofficial_enabled;
     debug_logging_ = debug_logging;
@@ -289,6 +297,10 @@ void RaEngine::set_options(bool encore_mode, bool unofficial_enabled,
                              debug_logging ? RC_CLIENT_LOG_LEVEL_VERBOSE
                                            : RC_CLIENT_LOG_LEVEL_WARN,
                              s_log_message);
+    if (list_affecting_changed) {
+      invalidate_filtered_cache();
+      summary_dirty_ = true;
+    }
   }
 
   void RaEngine::set_sync_pace_ms(uint64_t pace_ms) { sync_pace_ms_ = pace_ms; }
@@ -350,6 +362,7 @@ void RaEngine::set_options(bool encore_mode, bool unofficial_enabled,
     active_rdram_ = rdram;
     if (rdram && !is_paused && rc_client_is_game_loaded(client_)) {
       rc_client_do_frame(client_);
+      invalidate_filtered_cache();
 
       if ((rp_refresh_counter_++ % 60u) == 0u) {
         char buf[RA_MAX_RP_LEN] = {};
@@ -433,6 +446,8 @@ void RaEngine::set_options(bool encore_mode, bool unofficial_enabled,
     progress_info_ = {};
     cached_rp_.clear();
     bg_badge_queue_.clear();
+    invalidate_filtered_cache();
+    summary_dirty_ = true;
     syncing_ = false;
     sync_request_in_flight_ = false;
     sync_probe_in_flight_ = false;
@@ -475,6 +490,9 @@ void RaEngine::set_options(bool encore_mode, bool unofficial_enabled,
     progress_info_ = {};
     cached_rp_.clear();
     bg_badge_queue_.clear();
+    invalidate_filtered_cache();
+    cached_summary_ = {};
+    summary_dirty_ = true;
     active_username_.clear();
     loading_game_ = false;
     logging_in_ = false;
@@ -512,6 +530,8 @@ void RaEngine::set_options(bool encore_mode, bool unofficial_enabled,
     progress_info_ = {};
     cached_rp_.clear();
     bg_badge_queue_.clear();
+    invalidate_filtered_cache();
+    summary_dirty_ = true;
     syncing_ = false;
     sync_request_in_flight_ = false;
     sync_probe_in_flight_ = false;
@@ -738,6 +758,8 @@ void RaEngine::set_options(bool encore_mode, bool unofficial_enabled,
               offline_store_.save_confirmed_unlocks(username, confirmed);
               offline_store_.remove_pending_ids(username, confirmed_ids);
               refresh_offline_status_cache();
+              summary_dirty_ = true;
+              invalidate_filtered_cache();
             }
             rc_api_destroy_start_session_response(&ss_resp);
           }
@@ -1061,7 +1083,7 @@ void RaEngine::set_options(bool encore_mode, bool unofficial_enabled,
         for (int v = 0; v < 2; ++v) {
           bool locked = (v == 1);
           std::string key = make_ach_badge_key(ach, locked);
-          if (key.empty() || badge_cache_.is_cached_on_disk(key)) {
+          if (key.empty()) {
             continue;
           }
           std::string url;
@@ -1098,10 +1120,16 @@ void RaEngine::set_options(bool encore_mode, bool unofficial_enabled,
         (now - last_bg_badge_ms_) < kBgBadgeIntervalMs) {
       return;
     }
-    auto item = std::move(bg_badge_queue_.front());
-    bg_badge_queue_.pop_front();
-    last_bg_badge_ms_ = now;
-    badge_cache_.request_badge(item.first, item.second);
+    for (int checked = 0; checked < 4 && !bg_badge_queue_.empty(); ++checked) {
+      auto item = std::move(bg_badge_queue_.front());
+      bg_badge_queue_.pop_front();
+      if (badge_cache_.is_cached_on_disk(item.first)) {
+        continue;
+      }
+      last_bg_badge_ms_ = now;
+      badge_cache_.request_badge(item.first, item.second);
+      return;
+    }
   }
 
   void RaEngine::begin_load_banjo_game() {
@@ -1117,6 +1145,8 @@ void RaEngine::set_options(bool encore_mode, bool unofficial_enabled,
   void RaEngine::on_login_complete(int result, const char *error_message) {
     logging_in_ = false;
     enforce_casual_mode();
+    summary_dirty_ = true;
+    invalidate_filtered_cache();
 
     if (result == RC_OK) {
       const rc_client_user_t *user = rc_client_get_user_info(client_);
@@ -1167,17 +1197,20 @@ void RaEngine::set_options(bool encore_mode, bool unofficial_enabled,
                                          const char *error_message) {
       loading_game_ = false;
       enforce_casual_mode();
+      invalidate_filtered_cache();
+      summary_dirty_ = true;
 
       if (result == RC_OK && rc_client_is_game_loaded(client_)) {
         const rc_client_game_t *game = rc_client_get_game_info(client_);
-        rc_client_user_game_summary_t summary{};
-        rc_client_get_user_game_summary(client_, &summary);
+        rc_client_get_user_game_summary(client_, &cached_summary_);
+        summary_dirty_ = false;
+        const rc_client_user_game_summary_t &summary = cached_summary_;
 
         prefetch_game_badge();
 
         // Prefetch first page of achievement badges right away so the overlay
         // opens snappy.
-        auto first_page = build_filtered_list(RA_FILTER_ALL);
+        const auto &first_page = ensure_filtered_list(RA_FILTER_ALL);
         size_t prefetch_limit = std::min<size_t>(first_page.size(), 16);
         for (size_t i = 0; i < prefetch_limit; ++i) {
           const rc_client_achievement_t *ach =
@@ -1253,9 +1286,12 @@ void RaEngine::set_options(bool encore_mode, bool unofficial_enabled,
         }
         const rc_client_achievement_t *ach = event->achievement;
         prefetch_badge_for_achievement(ach, false);
+        invalidate_filtered_cache();
+        summary_dirty_ = true;
 
-        rc_client_user_game_summary_t summary{};
-        rc_client_get_user_game_summary(client_, &summary);
+        rc_client_get_user_game_summary(client_, &cached_summary_);
+        summary_dirty_ = false;
+        const rc_client_user_game_summary_t &summary = cached_summary_;
 
         RaUiEvent evt{};
         evt.type = RA_EVT_ACHIEVEMENT_UNLOCKED;
@@ -1276,6 +1312,8 @@ void RaEngine::set_options(bool encore_mode, bool unofficial_enabled,
       }
 
       case RC_CLIENT_EVENT_GAME_COMPLETED: {
+        summary_dirty_ = true;
+        invalidate_filtered_cache();
         const rc_client_game_t *game = rc_client_get_game_info(client_);
         prefetch_game_badge();
 
@@ -1294,6 +1332,8 @@ void RaEngine::set_options(bool encore_mode, bool unofficial_enabled,
       }
 
       case RC_CLIENT_EVENT_SUBSET_COMPLETED: {
+        summary_dirty_ = true;
+        invalidate_filtered_cache();
         const rc_client_subset_t *sub = event->subset;
         RaUiEvent evt{};
         evt.type = RA_EVT_SUBSET_COMPLETED;
@@ -1573,14 +1613,16 @@ void RaEngine::set_options(bool encore_mode, bool unofficial_enabled,
           copy_cstr(snap.game_badge_key, sizeof(snap.game_badge_key),
                     gkey.c_str());
         }
-        rc_client_user_game_summary_t summary{};
-        rc_client_get_user_game_summary(client_, &summary);
-        snap.num_core = summary.num_core_achievements;
-        snap.num_unlocked = summary.num_unlocked_achievements;
-        snap.points_core = summary.points_core;
-        snap.points_unlocked = summary.points_unlocked;
-        snap.is_beaten = (summary.beaten_time != 0) ? 1 : 0;
-        snap.is_completed = (summary.completed_time != 0) ? 1 : 0;
+        if (summary_dirty_) {
+          rc_client_get_user_game_summary(client_, &cached_summary_);
+          summary_dirty_ = false;
+        }
+        snap.num_core = cached_summary_.num_core_achievements;
+        snap.num_unlocked = cached_summary_.num_unlocked_achievements;
+        snap.points_core = cached_summary_.points_core;
+        snap.points_unlocked = cached_summary_.points_unlocked;
+        snap.is_beaten = (cached_summary_.beaten_time != 0) ? 1 : 0;
+        snap.is_completed = (cached_summary_.completed_time != 0) ? 1 : 0;
         copy_cstr(snap.rich_presence, sizeof(snap.rich_presence),
                   cached_rp_.c_str());
       } else {
@@ -1684,8 +1726,24 @@ void RaEngine::set_options(bool encore_mode, bool unofficial_enabled,
       return entries;
     }
 
+    void RaEngine::invalidate_filtered_cache() {
+      filter_cache_valid_ = false;
+      cached_filter_ = -1;
+      cached_filtered_entries_.clear();
+    }
+
+    const std::vector<RaAchievementEntry> &RaEngine::ensure_filtered_list(
+        int32_t filter) {
+      if (!filter_cache_valid_ || cached_filter_ != filter) {
+        cached_filtered_entries_ = build_filtered_list(filter);
+        cached_filter_ = filter;
+        filter_cache_valid_ = true;
+      }
+      return cached_filtered_entries_;
+    }
+
     int32_t RaEngine::get_filtered_achievement_count(int32_t filter) {
-      return static_cast<int32_t>(build_filtered_list(filter).size());
+      return static_cast<int32_t>(ensure_filtered_list(filter).size());
     }
 
     bool RaEngine::get_filtered_achievement(int32_t filter, int32_t index,
@@ -1693,7 +1751,7 @@ void RaEngine::set_options(bool encore_mode, bool unofficial_enabled,
       if (index < 0) {
         return false;
       }
-      auto entries = build_filtered_list(filter);
+      const auto &entries = ensure_filtered_list(filter);
       if (static_cast<size_t>(index) >= entries.size()) {
         return false;
       }
@@ -2027,6 +2085,8 @@ void RaEngine::set_options(bool encore_mode, bool unofficial_enabled,
                         ss_resp.hardcore_unlocks[i].achievement_id);
                   }
                   self->offline_store_.save_confirmed_unlocks(user, confirmed);
+                  self->summary_dirty_ = true;
+                  self->invalidate_filtered_cache();
 
                   ra::storage::LedgerLoadResult ledger =
                       self->offline_store_.load_and_verify_ledger(user);
@@ -2125,6 +2185,8 @@ void RaEngine::set_options(bool encore_mode, bool unofficial_enabled,
                     self->offline_store_.save_profile(prof);
                   }
                   self->refresh_offline_status_cache();
+                  self->summary_dirty_ = true;
+                  self->invalidate_filtered_cache();
                 }
                 rc_api_destroy_award_achievement_response(&award_resp);
               } else if (http_resp.status_code < 0 && self->offline_enabled_ &&

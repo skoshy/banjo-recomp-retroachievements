@@ -16,6 +16,11 @@ struct HttpResponse {
 };
 
 using HttpCallback = std::function<void(const HttpResponse&)>;
+using WorkerFetchFn = std::function<HttpResponse(
+    const std::string& url,
+    const std::string& post_data,
+    const std::string& content_type)>;
+using WorkerTask = std::function<void(const WorkerFetchFn&)>;
 
 class HttpClient {
 public:
@@ -39,6 +44,9 @@ public:
     // Delivers a locally synthesized/cached response asynchronously during drain_completions().
     void enqueue_local(HttpResponse response, HttpCallback callback);
 
+    // Executes a task directly on an HTTP worker thread with a reusable fetch session.
+    void enqueue_worker_task(WorkerTask task);
+
     // Executes completed HTTP callbacks on the caller (game) thread.
     void drain_completions();
 
@@ -54,6 +62,7 @@ private:
         std::string post_data;
         std::string content_type;
         HttpCallback callback;
+        WorkerTask task;
     };
 
     struct CompletedRequest {

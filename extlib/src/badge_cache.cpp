@@ -25,6 +25,7 @@ void BadgeCache::configure(std::filesystem::path cache_dir, ra::net::HttpClient*
 
 void BadgeCache::clear_memory() {
     std::lock_guard<std::mutex> lk(mutex_);
+    ++generation_;
     entries_.clear();
 }
 
@@ -96,31 +97,38 @@ bool BadgeCache::decode_and_resize_rgba32(const uint8_t* file_bytes,
     return true;
 }
 
-bool BadgeCache::try_load_from_disk(const std::string& sanitized_key,
-                                      std::array<uint8_t, RA_BADGE_RGBA_BYTES>& out_rgba) const {
-    if (cache_dir_.empty() || sanitized_key.empty()) {
+bool BadgeCache::try_load_from_disk_at(const std::filesystem::path& cache_dir,
+                                         const std::string& sanitized_key,
+                                         std::array<uint8_t, RA_BADGE_RGBA_BYTES>& out_rgba) {
+    if (cache_dir.empty() || sanitized_key.empty()) {
         return false;
     }
-    auto path = cache_dir_ / (sanitized_key + ".img");
-    std::error_code ec;
-    if (!std::filesystem::exists(path, ec)) {
-        return false;
-    }
-    std::ifstream in(path, std::ios::binary);
+    auto path = cache_dir / (sanitized_key + ".img");
+    std::ifstream in(path, std::ios::binary | std::ios::ate);
     if (!in.is_open()) {
         return false;
     }
-    std::vector<uint8_t> buf((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::streampos sz = in.tellg();
+    if (sz <= 0 || sz > 4 * 1024 * 1024) {
+        return false;
+    }
+    std::vector<uint8_t> buf(static_cast<size_t>(sz));
+    in.seekg(0, std::ios::beg);
+    if (!in.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(buf.size()))) {
+        return false;
+    }
     return decode_and_resize_rgba32(buf.data(), buf.size(), out_rgba);
 }
 
-void BadgeCache::save_to_disk(const std::string& sanitized_key, const std::string& bytes) const {
-    if (cache_dir_.empty() || sanitized_key.empty() || bytes.empty()) {
+void BadgeCache::save_to_disk_at(const std::filesystem::path& cache_dir,
+                                 const std::string& sanitized_key,
+                                 const std::string& bytes) {
+    if (cache_dir.empty() || sanitized_key.empty() || bytes.empty()) {
         return;
     }
     std::error_code ec;
-    std::filesystem::create_directories(cache_dir_, ec);
-    auto path = cache_dir_ / (sanitized_key + ".img");
+    std::filesystem::create_directories(cache_dir, ec);
+    auto path = cache_dir / (sanitized_key + ".img");
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
     if (out.is_open()) {
         out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
@@ -134,6 +142,8 @@ void BadgeCache::request_badge(const std::string& badge_key, const std::string& 
 
     std::string skey = sanitize_key(badge_key);
     ra::net::HttpClient* http = nullptr;
+    std::filesystem::path cache_dir;
+    uint64_t gen = 0;
 
     {
         std::lock_guard<std::mutex> lk(mutex_);
@@ -151,42 +161,62 @@ void BadgeCache::request_badge(const std::string& badge_key, const std::string& 
         entry.state = EntryState::Pending;
         entry.url = url;
 
-        if (try_load_from_disk(skey, entry.rgba32)) {
-            entry.state = EntryState::Ready;
-            return;
-        }
-
-        if (url.empty() || !http_) {
-            entry.state = EntryState::Failed;
-            return;
-        }
+        gen = generation_;
+        cache_dir = cache_dir_;
         http = http_;
     }
 
-    http->enqueue(url, {}, {}, [this, badge_key, skey](const ra::net::HttpResponse& resp) {
-        std::array<uint8_t, RA_BADGE_RGBA_BYTES> decoded{};
-        bool ok = (resp.status_code == 200 && !resp.body.empty()) &&
-                  decode_and_resize_rgba32(
-                      reinterpret_cast<const uint8_t*>(resp.body.data()),
-                      resp.body.size(),
-                      decoded);
+    if (http) {
+        http->enqueue_worker_task([this, gen, cache_dir = std::move(cache_dir), badge_key, skey, url](
+                                      const ra::net::WorkerFetchFn& fetch) {
+            std::array<uint8_t, RA_BADGE_RGBA_BYTES> decoded{};
+            bool ok = try_load_from_disk_at(cache_dir, skey, decoded);
+            if (!ok && !url.empty() && fetch) {
+                ra::net::HttpResponse resp = fetch(url, {}, {});
+                if (resp.status_code == 200 && !resp.body.empty()) {
+                    ok = decode_and_resize_rgba32(
+                        reinterpret_cast<const uint8_t*>(resp.body.data()),
+                        resp.body.size(),
+                        decoded);
+                    if (ok) {
+                        save_to_disk_at(cache_dir, skey, resp.body);
+                    }
+                }
+            }
 
-        if (ok) {
-            save_to_disk(skey, resp.body);
-        }
+            std::lock_guard<std::mutex> lk(mutex_);
+            if (generation_ != gen) {
+                return;
+            }
+            auto it = entries_.find(badge_key);
+            if (it == entries_.end()) {
+                return;
+            }
+            if (ok) {
+                it->second.rgba32 = decoded;
+                it->second.state = EntryState::Ready;
+            } else {
+                it->second.state = EntryState::Failed;
+            }
+        });
+        return;
+    }
 
-        std::lock_guard<std::mutex> lk(mutex_);
-        auto it = entries_.find(badge_key);
-        if (it == entries_.end()) {
-            return;
-        }
+    std::array<uint8_t, RA_BADGE_RGBA_BYTES> decoded{};
+    bool ok = try_load_from_disk_at(cache_dir, skey, decoded);
+    std::lock_guard<std::mutex> lk(mutex_);
+    if (generation_ != gen) {
+        return;
+    }
+    auto it = entries_.find(badge_key);
+    if (it != entries_.end()) {
         if (ok) {
             it->second.rgba32 = decoded;
             it->second.state = EntryState::Ready;
         } else {
             it->second.state = EntryState::Failed;
         }
-    });
+    }
 }
 
 bool BadgeCache::is_cached_on_disk(const std::string& badge_key) const {

@@ -43,15 +43,18 @@ private:
   static bool
   decode_and_resize_rgba32(const uint8_t *file_bytes, size_t file_size,
                            std::array<uint8_t, RA_BADGE_RGBA_BYTES> &out_rgba);
-  bool
-  try_load_from_disk(const std::string &sanitized_key,
-                     std::array<uint8_t, RA_BADGE_RGBA_BYTES> &out_rgba) const;
-  void save_to_disk(const std::string &sanitized_key,
-                    const std::string &bytes) const;
+  static bool
+  try_load_from_disk_at(const std::filesystem::path &cache_dir,
+                        const std::string &sanitized_key,
+                        std::array<uint8_t, RA_BADGE_RGBA_BYTES> &out_rgba);
+  static void save_to_disk_at(const std::filesystem::path &cache_dir,
+                              const std::string &sanitized_key,
+                              const std::string &bytes);
 
   mutable std::mutex mutex_;
   std::filesystem::path cache_dir_;
   ra::net::HttpClient *http_ = nullptr;
+  uint64_t generation_ = 0;
   std::unordered_map<std::string, Entry> entries_;
 };
 

@@ -69,6 +69,15 @@ static char s_prog_last_text[RA_MAX_PROGRESS_LEN];
 static s32 s_prog_last_pct = -1;
 static f32 s_demo_timer = 0.0f;
 static s32 s_offline_active = 0;
+static s32 s_rp_visible = 0;
+static f32 s_last_toast_opacity = -1.0f;
+
+static void ensure_hud_open(s32 *ctx_open) {
+  if (!(*ctx_open)) {
+    recompui_open_context(s_hud_ctx);
+    *ctx_open = 1;
+  }
+}
 
 static const RecompuiColor COL_CARD_BG = {16, 20, 32, 238};
 static const RecompuiColor COL_GOLD = {244, 196, 48, 255};
@@ -125,6 +134,7 @@ static void show_next_toast_locked(void) {
 
   if (s_q_count <= 0) {
     s_toast_active = 0;
+    s_last_toast_opacity = -1.0f;
     recompui_set_display(s_toast_card, DISPLAY_NONE);
     return;
   }
@@ -165,6 +175,7 @@ static void show_next_toast_locked(void) {
                tex = ra_textures_get(s_active_toast.badge_key, &is_real);
                s_toast_badge_ready = is_real;
                recompui_set_imageview_texture(s_toast_img, tex);
+               s_last_toast_opacity = 0.0f;
                recompui_set_opacity(s_toast_card, 0.0f);
                recompui_set_display(s_toast_card, DISPLAY_FLEX);
                }
@@ -551,6 +562,7 @@ static void show_next_toast_locked(void) {
                  RaProgressInfo pr;
                  s32 i;
                  s32 new_chal_count = 0;
+                 s32 ctx_open = 0;
 
                  if (!status || s_hud_ctx == RECOMPUI_NULL_CONTEXT) {
                    return;
@@ -558,11 +570,10 @@ static void show_next_toast_locked(void) {
 
                  s_offline_active = status->offline_active;
 
-                 recompui_open_context(s_hud_ctx);
-
                  /* Sync Challenges (or temporary demo preview) */
                  if (s_cfg.show_challenges && status->game_loaded &&
                      status->active_challenge_count > 0) {
+                   ensure_hud_open(&ctx_open);
                    new_chal_count = status->active_challenge_count;
                    if (new_chal_count > RA_MAX_CHALLENGE_HUD) {
                      new_chal_count = RA_MAX_CHALLENGE_HUD;
@@ -593,6 +604,7 @@ static void show_next_toast_locked(void) {
                    s_chal_count = new_chal_count;
                    recompui_set_display(s_chal_row, DISPLAY_FLEX);
                  } else if (s_demo_timer > 0.0f) {
+                   ensure_hud_open(&ctx_open);
                    s_chal_keys[0][0] = '\0';
                    s_chal_img_ready[0] = 0;
                    recompui_set_imageview_texture(s_chal_imgs[0],
@@ -604,6 +616,7 @@ static void show_next_toast_locked(void) {
                    s_chal_count = 1;
                    recompui_set_display(s_chal_row, DISPLAY_FLEX);
                  } else if (s_chal_count > 0) {
+                   ensure_hud_open(&ctx_open);
                    s_chal_count = 0;
                    recompui_set_display(s_chal_row, DISPLAY_NONE);
                  }
@@ -620,6 +633,7 @@ static void show_next_toast_locked(void) {
                      if (pct > 100)
                        pct = 100;
 
+                     ensure_hud_open(&ctx_open);
                      if (ra_strcmp(s_prog_last_title, pr.title) != 0) {
                        ra_strcpy_cap(s_prog_last_title,
                                      sizeof(s_prog_last_title), pr.title);
@@ -651,6 +665,7 @@ static void show_next_toast_locked(void) {
                      }
                    }
                  } else if (s_demo_timer > 0.0f) {
+                   ensure_hud_open(&ctx_open);
                    if (ra_strcmp(s_prog_last_title,
                                  "Test Progress: Music Notes") != 0) {
                      ra_strcpy_cap(s_prog_last_title, sizeof(s_prog_last_title),
@@ -673,6 +688,7 @@ static void show_next_toast_locked(void) {
                      recompui_set_display(s_prog_card, DISPLAY_FLEX);
                    }
                  } else if (s_prog_active) {
+                   ensure_hud_open(&ctx_open);
                    s_prog_active = 0;
                    recompui_set_display(s_prog_card, DISPLAY_NONE);
                  }
@@ -681,16 +697,25 @@ static void show_next_toast_locked(void) {
                  if (s_cfg.show_rich_presence != 0 && status->game_loaded &&
                      status->rich_presence[0] != '\0') {
                    if (ra_strcmp(s_last_rp, status->rich_presence) != 0) {
+                     ensure_hud_open(&ctx_open);
                      ra_strcpy_cap(s_last_rp, sizeof(s_last_rp),
                                    status->rich_presence);
                      recompui_set_text(s_rp_label, s_last_rp);
                    }
-                   recompui_set_display(s_rp_card, DISPLAY_BLOCK);
-                 } else {
+                   if (!s_rp_visible) {
+                     ensure_hud_open(&ctx_open);
+                     s_rp_visible = 1;
+                     recompui_set_display(s_rp_card, DISPLAY_BLOCK);
+                   }
+                 } else if (s_rp_visible) {
+                   ensure_hud_open(&ctx_open);
+                   s_rp_visible = 0;
                    recompui_set_display(s_rp_card, DISPLAY_NONE);
                  }
 
-                 recompui_close_context(s_hud_ctx);
+                 if (ctx_open) {
+                   recompui_close_context(s_hud_ctx);
+                 }
                }
 
                void ra_hud_tick(f32 dt_sec, s32 overlay_open) {
@@ -715,42 +740,47 @@ static void show_next_toast_locked(void) {
                    }
                  }
 
-                 recompui_open_context(s_hud_ctx);
+                 if ((!s_toast_active && s_q_count > 0) || s_toast_active) {
+                   recompui_open_context(s_hud_ctx);
 
-                 if (!s_toast_active && s_q_count > 0) {
-                   show_next_toast_locked();
-                 }
-
-                 if (s_toast_active) {
-                   s_toast_timer += dt_sec;
-                   if (!s_toast_badge_ready &&
-                       s_active_toast.badge_key[0] != '\0') {
-                     s32 ready = 0;
-                     RecompuiTextureHandle tex =
-                         ra_textures_get(s_active_toast.badge_key, &ready);
-                     if (ready) {
-                       s_toast_badge_ready = 1;
-                       recompui_set_imageview_texture(s_toast_img, tex);
-                     }
-                   }
-
-                   if (s_toast_timer >= total_dur) {
+                   if (!s_toast_active && s_q_count > 0) {
                      show_next_toast_locked();
-                   } else {
-                     if (s_toast_timer < fade_dur) {
-                       opacity = s_toast_timer / fade_dur;
-                     } else if (s_toast_timer > (total_dur - fade_dur)) {
-                       opacity = (total_dur - s_toast_timer) / fade_dur;
-                     }
-                     if (opacity < 0.0f)
-                       opacity = 0.0f;
-                     if (opacity > 1.0f)
-                       opacity = 1.0f;
-                     recompui_set_opacity(s_toast_card, opacity);
                    }
-                 }
 
-                 recompui_close_context(s_hud_ctx);
+                   if (s_toast_active) {
+                     s_toast_timer += dt_sec;
+                     if (!s_toast_badge_ready &&
+                         s_active_toast.badge_key[0] != '\0') {
+                       s32 ready = 0;
+                       RecompuiTextureHandle tex =
+                           ra_textures_get(s_active_toast.badge_key, &ready);
+                       if (ready) {
+                         s_toast_badge_ready = 1;
+                         recompui_set_imageview_texture(s_toast_img, tex);
+                       }
+                     }
+
+                     if (s_toast_timer >= total_dur) {
+                       show_next_toast_locked();
+                     } else {
+                       if (s_toast_timer < fade_dur) {
+                         opacity = s_toast_timer / fade_dur;
+                       } else if (s_toast_timer > (total_dur - fade_dur)) {
+                         opacity = (total_dur - s_toast_timer) / fade_dur;
+                       }
+                       if (opacity < 0.0f)
+                         opacity = 0.0f;
+                       if (opacity > 1.0f)
+                         opacity = 1.0f;
+                       if (opacity != s_last_toast_opacity) {
+                         s_last_toast_opacity = opacity;
+                         recompui_set_opacity(s_toast_card, opacity);
+                       }
+                     }
+                   }
+
+                   recompui_close_context(s_hud_ctx);
+                 }
 
                  any_visible =
                      (!overlay_open) &&

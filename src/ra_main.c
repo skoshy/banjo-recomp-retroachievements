@@ -26,6 +26,12 @@ static s32 s_overlay_hotkey_mode = 0;
 static s32 s_unlock_sound_mode = 0;
 static s32 s_startup_prompt_mode = 0;
 static s32 s_startup_prompt_frames = -1;
+static RaStatusSnapshot s_status;
+static s32 s_last_opt_synced = 0;
+static s32 s_last_encore = 0;
+static s32 s_last_unofficial = 0;
+static s32 s_last_debug_log = 0;
+static s32 s_last_offline_en = 0;
 
 static const char *hotkey_label_for_mode(s32 mode) {
   switch (mode) {
@@ -69,7 +75,16 @@ static void sync_mod_config(void) {
   unofficial = (recomp_get_config_u32("show_unofficial") == 1) ? 1 : 0;
   debug_log = (recomp_get_config_u32("debug_logging") == 1) ? 1 : 0;
   offline_en = (recomp_get_config_u32("offline_mode") == 0) ? 1 : 0;
-  ra_ext_set_options(encore, unofficial, debug_log, offline_en);
+  if (!s_last_opt_synced || encore != s_last_encore ||
+      unofficial != s_last_unofficial || debug_log != s_last_debug_log ||
+      offline_en != s_last_offline_en) {
+    s_last_opt_synced = 1;
+    s_last_encore = encore;
+    s_last_unofficial = unofficial;
+    s_last_debug_log = debug_log;
+    s_last_offline_en = offline_en;
+    ra_ext_set_options(encore, unofficial, debug_log, offline_en);
+  }
 }
 
 static void play_unlock_sound(s32 is_completion) {
@@ -169,7 +184,6 @@ RECOMP_CALLBACK("*", recomp_on_init) void ra_on_init(void) {
 }
 
 RECOMP_HOOK("baMotor_80250C08") void ra_on_frame(void) {
-  RaStatusSnapshot status;
   RaUiEvent evt;
   f32 dt;
 
@@ -188,7 +202,6 @@ RECOMP_HOOK("baMotor_80250C08") void ra_on_frame(void) {
 
   ra_ext_tick(ra_overlay_is_open());
 
-  ra_memzero(&evt, sizeof(evt));
   while (ra_ext_poll_event(&evt)) {
     ra_hud_handle_event(&evt);
 
@@ -212,8 +225,6 @@ RECOMP_HOOK("baMotor_80250C08") void ra_on_frame(void) {
         s_startup_prompt_frames = 1;
       }
     }
-
-    ra_memzero(&evt, sizeof(evt));
   }
 
   if (ra_overlay_consume_test_notifs_request()) {
@@ -221,14 +232,14 @@ RECOMP_HOOK("baMotor_80250C08") void ra_on_frame(void) {
     play_unlock_sound(0);
   }
 
-  ra_memzero(&status, sizeof(status));
-  ra_ext_get_status(&status);
+  ra_ext_get_status(&s_status);
 
   if (s_startup_prompt_frames > 0) {
     s_startup_prompt_frames--;
     if (s_startup_prompt_frames == 0) {
       s_startup_prompt_frames = -1;
-      if (!status.logged_in && !status.logging_in && !ra_overlay_is_open()) {
+      if (!s_status.logged_in && !s_status.logging_in &&
+          !ra_overlay_is_open()) {
         if (s_startup_prompt_mode == 0) {
           ra_overlay_open();
         } else if (s_startup_prompt_mode == 1) {
@@ -244,7 +255,7 @@ RECOMP_HOOK("baMotor_80250C08") void ra_on_frame(void) {
     dt = 1.0f / 60.0f;
   }
 
-  ra_hud_sync_status(&status);
+  ra_hud_sync_status(&s_status);
   ra_hud_tick(dt, ra_overlay_is_open());
-  ra_overlay_tick(&status);
+  ra_overlay_tick(&s_status);
 }
