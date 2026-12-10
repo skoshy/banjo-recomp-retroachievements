@@ -251,6 +251,7 @@ void RaEngine::shutdown() {
   }
   badge_cache_.clear_memory();
   bg_badge_queue_.clear();
+  pending_boot_retries_.clear();
   event_queue_.clear();
   active_challenges_.clear();
   progress_info_ = {};
@@ -265,6 +266,12 @@ void RaEngine::shutdown() {
   disconnected_ = false;
   offline_active_ = false;
   auto_login_attempt_ = false;
+  manual_offline_session_ = false;
+  auto_reconnect_paused_auth_ = false;
+  probe_is_manual_ = false;
+  reconnect_backoff_count_ = 0;
+  next_reconnect_probe_ms_ = 0;
+  last_reconnect_probe_ms_ = 0;
   syncing_ = false;
   sync_request_in_flight_ = false;
   sync_probe_in_flight_ = false;
@@ -304,6 +311,17 @@ void RaEngine::set_options(bool encore_mode, bool unofficial_enabled,
 }
 
 void RaEngine::set_sync_pace_ms(uint64_t pace_ms) { sync_pace_ms_ = pace_ms; }
+
+void RaEngine::set_auto_reconnect_intervals_ms(uint64_t initial_ms,
+                                               uint64_t max_ms) {
+  reconnect_initial_ms_ = initial_ms > 0 ? initial_ms : 1;
+  reconnect_max_ms_ = std::max(reconnect_initial_ms_, max_ms);
+}
+
+void RaEngine::set_boot_retry_config(int max_attempts, uint64_t delay_ms) {
+  max_boot_attempts_ = std::max(1, max_attempts);
+  boot_retry_delay_ms_ = delay_ms;
+}
 
 std::string RaEngine::current_username() const {
   if (client_) {
@@ -356,6 +374,8 @@ void RaEngine::tick(uint8_t *rdram, bool is_paused) {
   http_.drain_completions();
   enforce_casual_mode();
 
+  step_boot_retries();
+  step_auto_reconnect();
   step_sync_queue();
   step_bg_badge_prefetch();
 
@@ -393,6 +413,10 @@ void RaEngine::login_with_password(const std::string &username,
   enforce_casual_mode();
   offline_active_ = false;
   auto_login_attempt_ = false;
+  manual_offline_session_ = false;
+  auto_reconnect_paused_auth_ = false;
+  reconnect_backoff_count_ = 0;
+  next_reconnect_probe_ms_ = 0;
   active_username_ = username;
   logging_in_ = true;
   last_error_.clear();
@@ -415,6 +439,10 @@ bool RaEngine::try_auto_login(const std::string &expected_username) {
   enforce_casual_mode();
   offline_active_ = false;
   auto_login_attempt_ = true;
+  manual_offline_session_ = false;
+  auto_reconnect_paused_auth_ = false;
+  reconnect_backoff_count_ = 0;
+  next_reconnect_probe_ms_ = 0;
   active_username_ = session.username;
   logging_in_ = true;
   last_error_.clear();
@@ -445,16 +473,22 @@ bool RaEngine::start_offline_session() {
   progress_info_ = {};
   cached_rp_.clear();
   bg_badge_queue_.clear();
+  pending_boot_retries_.clear();
   invalidate_filtered_cache();
   summary_dirty_ = true;
   syncing_ = false;
   sync_request_in_flight_ = false;
   sync_probe_in_flight_ = false;
+  probe_is_manual_ = false;
 
   enforce_casual_mode();
   offline_active_ = true;
   disconnected_ = true;
   auto_login_attempt_ = true;
+  manual_offline_session_ = true;
+  auto_reconnect_paused_auth_ = false;
+  reconnect_backoff_count_ = 0;
+  next_reconnect_probe_ms_ = 0;
   active_username_ = session.username;
   logging_in_ = true;
   last_error_.clear();
@@ -487,6 +521,7 @@ void RaEngine::logout() {
   progress_info_ = {};
   cached_rp_.clear();
   bg_badge_queue_.clear();
+  pending_boot_retries_.clear();
   invalidate_filtered_cache();
   cached_summary_ = {};
   summary_dirty_ = true;
@@ -496,6 +531,12 @@ void RaEngine::logout() {
   disconnected_ = false;
   offline_active_ = false;
   auto_login_attempt_ = false;
+  manual_offline_session_ = false;
+  auto_reconnect_paused_auth_ = false;
+  probe_is_manual_ = false;
+  reconnect_backoff_count_ = 0;
+  next_reconnect_probe_ms_ = 0;
+  last_reconnect_probe_ms_ = 0;
   syncing_ = false;
   sync_request_in_flight_ = false;
   sync_probe_in_flight_ = false;
@@ -527,11 +568,13 @@ void RaEngine::reload_game() {
   progress_info_ = {};
   cached_rp_.clear();
   bg_badge_queue_.clear();
+  pending_boot_retries_.clear();
   invalidate_filtered_cache();
   summary_dirty_ = true;
   syncing_ = false;
   sync_request_in_flight_ = false;
   sync_probe_in_flight_ = false;
+  probe_is_manual_ = false;
   begin_load_banjo_game();
 }
 
@@ -552,390 +595,497 @@ bool RaEngine::sync_now() {
   if (!initialized_ || !client_ || !offline_enabled_) {
     return false;
   }
-  if (logging_in_ || loading_game_ || sync_probe_in_flight_ || syncing_) {
-    return false;
-  }
-
-  if (!offline_active_) {
-    refresh_offline_status_cache();
-    if (ledger_corrupted_) {
-      RaUiEvent evt{};
-      evt.type = RA_EVT_LEDGER_CORRUPTED;
-      evt.id = static_cast<uint32_t>(
-          ledger_corrupted_index_ >= 0 ? ledger_corrupted_index_ : 0);
-      copy_cstr(evt.title, sizeof(evt.title), "Offline Ledger Corrupted");
-      copy_cstr(
-          evt.description, sizeof(evt.description),
-          "Tampered or corrupted offline ledger — clear queue to recover.");
-      push_event(evt);
+    if (logging_in_ || loading_game_ || syncing_) {
       return false;
     }
-    if (pending_sync_count_ == 0) {
+    if (sync_probe_in_flight_) {
+      if (offline_active_ && !probe_is_manual_) {
+        probe_is_manual_ = true;
+        return true;
+      }
       return false;
     }
-    begin_sync_queue();
-    return syncing_;
+
+    if (!offline_active_) {
+      refresh_offline_status_cache();
+      if (ledger_corrupted_) {
+        RaUiEvent evt{};
+        evt.type = RA_EVT_LEDGER_CORRUPTED;
+        evt.id = static_cast<uint32_t>(
+            ledger_corrupted_index_ >= 0 ? ledger_corrupted_index_ : 0);
+        copy_cstr(evt.title, sizeof(evt.title), "Offline Ledger Corrupted");
+        copy_cstr(
+            evt.description, sizeof(evt.description),
+            "Tampered or corrupted offline ledger — clear queue to recover.");
+        push_event(evt);
+        return false;
+      }
+      if (pending_sync_count_ == 0) {
+        return false;
+      }
+      begin_sync_queue();
+      return syncing_;
+    }
+
+    auto_reconnect_paused_auth_ = false;
+    return start_reconnect_probe(true);
   }
 
-  // Live reconnect probe from offline mode without tearing down active game
-  // state.
-  ra::storage::SavedSession session;
-  if (!token_store_.load(session)) {
-    last_error_ = "No saved RetroAchievements session available to reconnect.";
-    return false;
-  }
+  bool RaEngine::start_reconnect_probe(bool manual) {
+    if (!initialized_ || !client_ || !offline_enabled_ || !offline_active_ ||
+        sync_probe_in_flight_) {
+      return false;
+    }
 
-  rc_api_login_request_t login_params{};
-  login_params.username = session.username.c_str();
-  login_params.api_token = session.token.c_str();
+    // Live reconnect probe from offline mode without tearing down active game
+    // state.
+    ra::storage::SavedSession session;
+    if (!token_store_.load(session)) {
+      if (manual) {
+        last_error_ =
+            "No saved RetroAchievements session available to reconnect.";
+      }
+      return false;
+    }
 
-  rc_api_host_t host{
-      api_host_override_.empty() ? nullptr : api_host_override_.c_str(),
-      media_host_override_.empty() ? nullptr : media_host_override_.c_str()};
-  rc_api_request_t req{};
-  if (rc_api_init_login_request_hosted(&req, &login_params, &host) != RC_OK) {
-    return false;
-  }
-  if (contains_hardcore_param(req.url, req.post_data)) {
+    rc_api_login_request_t login_params{};
+    login_params.username = session.username.c_str();
+    login_params.api_token = session.token.c_str();
+
+    rc_api_host_t host{
+        api_host_override_.empty() ? nullptr : api_host_override_.c_str(),
+        media_host_override_.empty() ? nullptr : media_host_override_.c_str()};
+    rc_api_request_t req{};
+    if (rc_api_init_login_request_hosted(&req, &login_params, &host) != RC_OK) {
+      return false;
+    }
+    if (contains_hardcore_param(req.url, req.post_data)) {
+      rc_api_destroy_request(&req);
+      return false;
+    }
+
+    sync_probe_in_flight_ = true;
+    probe_is_manual_ = manual;
+    last_reconnect_probe_ms_ = s_get_time_ms(client_);
+    const uint64_t gen = session_gen_;
+    std::string url = req.url ? req.url : "";
+    std::string post_data = req.post_data ? req.post_data : "";
+    std::string content_type = req.content_type ? req.content_type : "";
     rc_api_destroy_request(&req);
-    return false;
-  }
 
-  sync_probe_in_flight_ = true;
-  const uint64_t gen = session_gen_;
-  std::string url = req.url ? req.url : "";
-  std::string post_data = req.post_data ? req.post_data : "";
-  std::string content_type = req.content_type ? req.content_type : "";
-  rc_api_destroy_request(&req);
+    http_.enqueue(
+        std::move(url), std::move(post_data), std::move(content_type),
+        [this, gen, expected_user = session.username,
+         saved_token = session.token](const ra::net::HttpResponse &resp) {
+          const bool is_manual = probe_is_manual_;
+          sync_probe_in_flight_ = false;
+          probe_is_manual_ = false;
+          if (gen != session_gen_) {
+            return;
+          }
+          if (resp.status_code < 0) {
+            uint64_t delay = reconnect_initial_ms_;
+            uint32_t shift = std::min<uint32_t>(reconnect_backoff_count_, 10u);
+            for (uint32_t i = 0; i < shift; ++i) {
+              if (delay >= reconnect_max_ms_) {
+                delay = reconnect_max_ms_;
+                break;
+              }
+              delay = std::min<uint64_t>(delay * 2u, reconnect_max_ms_);
+            }
+            if (reconnect_backoff_count_ < 10u) {
+              reconnect_backoff_count_++;
+            }
+            next_reconnect_probe_ms_ =
+                client_ ? (s_get_time_ms(client_) + delay) : 0;
 
-  http_.enqueue(
-      std::move(url), std::move(post_data), std::move(content_type),
-      [this, gen, expected_user = session.username,
-       saved_token = session.token](const ra::net::HttpResponse &resp) {
-        sync_probe_in_flight_ = false;
-        if (gen != session_gen_) {
-          return;
-        }
-        if (resp.status_code < 0) {
-          last_error_ = "Still offline — unlocks remain queued.";
-          RaUiEvent evt{};
-          evt.type = RA_EVT_SERVER_ERROR;
-          copy_cstr(evt.title, sizeof(evt.title), "Still Offline");
-          copy_cstr(evt.description, sizeof(evt.description),
-                    last_error_.c_str());
-          push_event(evt);
-          return;
-        }
+            if (is_manual) {
+              last_error_ = "Still offline — unlocks remain queued.";
+              RaUiEvent evt{};
+              evt.type = RA_EVT_SERVER_ERROR;
+              copy_cstr(evt.title, sizeof(evt.title), "Still Offline");
+              copy_cstr(evt.description, sizeof(evt.description),
+                        last_error_.c_str());
+              push_event(evt);
+            }
+            return;
+          }
 
-        rc_api_server_response_t api_resp{};
-        api_resp.body = resp.body.data();
-        api_resp.body_length = resp.body.size();
-        api_resp.http_status_code = resp.status_code;
-
-        rc_api_login_response_t login_resp{};
-        int rc = rc_api_process_login_server_response(&login_resp, &api_resp);
-        if (resp.status_code == 200 && rc == RC_OK &&
-            login_resp.response.succeeded) {
-          std::string resolved_user =
-              (login_resp.username && login_resp.username[0])
-                  ? login_resp.username
-                  : expected_user;
-          std::string resolved_token =
-              (login_resp.api_token && login_resp.api_token[0])
-                  ? login_resp.api_token
-                  : saved_token;
-
-          token_store_.save(resolved_user, resolved_token);
-          active_username_ = resolved_user;
-
-          ra::storage::CachedProfile prof{};
-          prof.username = resolved_user;
-          prof.display_name =
-              (login_resp.display_name && login_resp.display_name[0])
-                  ? login_resp.display_name
-                  : resolved_user;
-          prof.score = login_resp.score;
-          prof.score_softcore = login_resp.score_softcore;
-          prof.cached_at = epoch_seconds_now();
-          offline_store_.save_profile(prof);
-
-          offline_active_ = false;
-          disconnected_ = false;
-          last_error_.clear();
-
-          RaUiEvent evt{};
-          evt.type = RA_EVT_RECONNECTED;
-          copy_cstr(evt.title, sizeof(evt.title), "Reconnected");
-          copy_cstr(evt.description, sizeof(evt.description),
-                    "Online session restored.");
-          push_event(evt);
-
-          rc_api_destroy_login_response(&login_resp);
-          start_live_start_session_after_reconnect(resolved_user,
-                                                   resolved_token);
-        } else {
-          const char *err = login_resp.response.error_message;
-          last_error_ = (err && err[0])
-                            ? err
-                            : "Unable to reconnect — please sign in again.";
-          RaUiEvent evt{};
-          evt.type = RA_EVT_SERVER_ERROR;
-          copy_cstr(evt.title, sizeof(evt.title), "Reconnect Failed");
-          copy_cstr(evt.description, sizeof(evt.description),
-                    last_error_.c_str());
-          push_event(evt);
-          rc_api_destroy_login_response(&login_resp);
-        }
-      });
-
-  return true;
-}
-
-void RaEngine::start_live_start_session_after_reconnect(
-    const std::string &username, const std::string &token) {
-  rc_api_start_session_request_t params{};
-  params.username = username.c_str();
-  params.api_token = token.c_str();
-  params.game_id = RA_BK_GAME_ID;
-  params.game_hash = RA_BK_US_REV0_HASH;
-  params.hardcore = 0;
-
-  rc_api_host_t host{
-      api_host_override_.empty() ? nullptr : api_host_override_.c_str(),
-      media_host_override_.empty() ? nullptr : media_host_override_.c_str()};
-  rc_api_request_t req{};
-  if (rc_api_init_start_session_request_hosted(&req, &params, &host) != RC_OK) {
-    begin_sync_queue();
-    return;
-  }
-  if (contains_hardcore_param(req.url, req.post_data)) {
-    rc_api_destroy_request(&req);
-    return;
-  }
-
-  const uint64_t gen = session_gen_;
-  std::string url = req.url ? req.url : "";
-  std::string post_data = req.post_data ? req.post_data : "";
-  std::string content_type = req.content_type ? req.content_type : "";
-  rc_api_destroy_request(&req);
-
-  http_.enqueue(
-      std::move(url), std::move(post_data), std::move(content_type),
-      [this, gen, username](const ra::net::HttpResponse &resp) {
-        if (gen != session_gen_ || offline_active_) {
-          return;
-        }
-        if (resp.status_code == 200) {
           rc_api_server_response_t api_resp{};
           api_resp.body = resp.body.data();
           api_resp.body_length = resp.body.size();
           api_resp.http_status_code = resp.status_code;
 
-          rc_api_start_session_response_t ss_resp{};
-          if (rc_api_process_start_session_server_response(
-                  &ss_resp, &api_resp) == RC_OK &&
-              ss_resp.response.succeeded) {
-            std::vector<ra::storage::UnlockRecord> confirmed;
-            std::vector<uint32_t> confirmed_ids;
-            for (uint32_t i = 0; i < ss_resp.num_unlocks; ++i) {
-              confirmed.push_back(ra::storage::UnlockRecord{
-                  ss_resp.unlocks[i].achievement_id,
-                  static_cast<uint64_t>(ss_resp.unlocks[i].when)});
-              confirmed_ids.push_back(ss_resp.unlocks[i].achievement_id);
+          rc_api_login_response_t login_resp{};
+          int rc = rc_api_process_login_server_response(&login_resp, &api_resp);
+          if (resp.status_code == 200 && rc == RC_OK &&
+              login_resp.response.succeeded) {
+            std::string resolved_user =
+                (login_resp.username && login_resp.username[0])
+                    ? login_resp.username
+                    : expected_user;
+            std::string resolved_token =
+                (login_resp.api_token && login_resp.api_token[0])
+                    ? login_resp.api_token
+                    : saved_token;
+
+            token_store_.save(resolved_user, resolved_token);
+            active_username_ = resolved_user;
+
+            ra::storage::CachedProfile prof{};
+            prof.username = resolved_user;
+            prof.display_name =
+                (login_resp.display_name && login_resp.display_name[0])
+                    ? login_resp.display_name
+                    : resolved_user;
+            prof.score = login_resp.score;
+            prof.score_softcore = login_resp.score_softcore;
+            prof.cached_at = epoch_seconds_now();
+            offline_store_.save_profile(prof);
+
+            offline_active_ = false;
+            disconnected_ = false;
+            manual_offline_session_ = false;
+            auto_reconnect_paused_auth_ = false;
+            reconnect_backoff_count_ = 0;
+            next_reconnect_probe_ms_ = 0;
+            last_error_.clear();
+
+            RaUiEvent evt{};
+            evt.type = RA_EVT_RECONNECTED;
+            copy_cstr(evt.title, sizeof(evt.title), "Reconnected");
+            copy_cstr(evt.description, sizeof(evt.description),
+                      "Online session restored.");
+            push_event(evt);
+
+            rc_api_destroy_login_response(&login_resp);
+            start_live_start_session_after_reconnect(resolved_user,
+                                                     resolved_token);
+            queue_all_badges_for_offline_cache();
+          } else {
+            auto_reconnect_paused_auth_ = true;
+            next_reconnect_probe_ms_ = 0;
+            if (is_manual) {
+              const char *err = login_resp.response.error_message;
+              last_error_ = (err && err[0])
+                                ? err
+                                : "Unable to reconnect — please sign in again.";
+              RaUiEvent evt{};
+              evt.type = RA_EVT_SERVER_ERROR;
+              copy_cstr(evt.title, sizeof(evt.title), "Reconnect Failed");
+              copy_cstr(evt.description, sizeof(evt.description),
+                        last_error_.c_str());
+              push_event(evt);
             }
-            for (uint32_t i = 0; i < ss_resp.num_hardcore_unlocks; ++i) {
-              confirmed.push_back(ra::storage::UnlockRecord{
-                  ss_resp.hardcore_unlocks[i].achievement_id,
-                  static_cast<uint64_t>(ss_resp.hardcore_unlocks[i].when)});
-              confirmed_ids.push_back(
-                  ss_resp.hardcore_unlocks[i].achievement_id);
-            }
-            offline_store_.save_confirmed_unlocks(username, confirmed);
-            offline_store_.remove_pending_ids(username, confirmed_ids);
-            refresh_offline_status_cache();
-            summary_dirty_ = true;
-            invalidate_filtered_cache();
+            rc_api_destroy_login_response(&login_resp);
           }
-          rc_api_destroy_start_session_response(&ss_resp);
+        });
+
+    return true;
+  }
+
+  void RaEngine::enter_offline_fallback() {
+    offline_active_ = true;
+    disconnected_ = true;
+    manual_offline_session_ = false;
+    auto_reconnect_paused_auth_ = false;
+    reconnect_backoff_count_ = 0;
+    next_reconnect_probe_ms_ =
+        client_ ? (s_get_time_ms(client_) + reconnect_initial_ms_) : 0;
+  }
+
+  void RaEngine::step_auto_reconnect() {
+    if (!initialized_ || !client_ || !offline_enabled_ || !offline_active_ ||
+        manual_offline_session_ || auto_reconnect_paused_auth_ || logging_in_ ||
+        loading_game_ || sync_probe_in_flight_ || syncing_ ||
+        !rc_client_is_game_loaded(client_)) {
+      return;
+    }
+    rc_clock_t now = s_get_time_ms(client_);
+    if (next_reconnect_probe_ms_ == 0) {
+      next_reconnect_probe_ms_ = now + reconnect_initial_ms_;
+      return;
+    }
+    if (now >= next_reconnect_probe_ms_) {
+      start_reconnect_probe(false);
+    }
+  }
+
+  void RaEngine::step_boot_retries() {
+    if (!initialized_ || !client_ || pending_boot_retries_.empty()) {
+      return;
+    }
+    rc_clock_t now = s_get_time_ms(client_);
+    std::vector<PendingBootRetry> due;
+    auto it = pending_boot_retries_.begin();
+    while (it != pending_boot_retries_.end()) {
+      if (it->due_ms <= now) {
+        due.push_back(std::move(*it));
+        it = pending_boot_retries_.erase(it);
+      } else {
+        ++it;
+      }
+    }
+    for (auto &entry : due) {
+      if (entry.gen != session_gen_ || !entry.callback) {
+        continue;
+      }
+      if (offline_active_ && offline_enabled_) {
+        std::string params;
+        if (!entry.url.empty()) {
+          size_t q = entry.url.find('?');
+          if (q != std::string::npos && q + 1 < entry.url.size()) {
+            params = entry.url.substr(q + 1);
+          }
         }
-        begin_sync_queue();
-      });
-}
-
-void RaEngine::begin_sync_queue() {
-  if (!initialized_ || !client_ || offline_active_ || !offline_enabled_) {
-    return;
-  }
-  std::string user = current_username();
-  if (user.empty()) {
-    return;
-  }
-
-  ra::storage::LedgerLoadResult res =
-      offline_store_.load_and_verify_ledger(user);
-  if (res.corrupted) {
-    ledger_corrupted_ = true;
-    ledger_corrupted_index_ = res.corrupted_index;
-    pending_sync_count_ = 0;
-    syncing_ = false;
-    last_error_ = res.error_message;
-    RaUiEvent evt{};
-    evt.type = RA_EVT_LEDGER_CORRUPTED;
-    evt.id = static_cast<uint32_t>(
-        res.corrupted_index >= 0 ? res.corrupted_index : 0);
-    copy_cstr(evt.title, sizeof(evt.title), "Offline Ledger Corrupted");
-    copy_cstr(evt.description, sizeof(evt.description),
-              res.error_message.c_str());
-    push_event(evt);
-    return;
-  }
-
-  ledger_corrupted_ = false;
-  ledger_corrupted_index_ = -1;
-  pending_sync_count_ = static_cast<uint32_t>(res.entries.size());
-  if (res.entries.empty()) {
-    syncing_ = false;
-    return;
-  }
-
-  syncing_ = true;
-  sync_consecutive_net_errors_ = 0;
-  sync_synced_count_ = 0;
-  sync_failed_count_ = 0;
-  next_sync_time_ms_ = 0;
-}
-
-void RaEngine::step_sync_queue() {
-  if (!syncing_ || sync_request_in_flight_ || offline_active_ || !client_ ||
-      !initialized_) {
-    return;
-  }
-  rc_clock_t now = s_get_time_ms(client_);
-  if (next_sync_time_ms_ != 0 && now < next_sync_time_ms_) {
-    return;
-  }
-
-  std::string user = current_username();
-  if (user.empty()) {
-    syncing_ = false;
-    return;
-  }
-
-  std::string token;
-  if (const rc_client_user_t *u = rc_client_get_user_info(client_)) {
-    if (u->token && u->token[0]) {
-      token = u->token;
+        if (!entry.post_data.empty()) {
+          if (!params.empty()) {
+            params.push_back('&');
+          }
+          params += entry.post_data;
+        }
+        handle_offline_server_call(entry.api_name, params, entry.callback,
+                                   entry.callback_data);
+      } else {
+        enqueue_online_server_call(
+            std::move(entry.url), std::move(entry.post_data),
+            std::move(entry.content_type), std::move(entry.api_name),
+            std::move(entry.req_user), std::move(entry.ach_id_str),
+            std::move(entry.game_hash), entry.gen, entry.callback,
+            entry.callback_data, entry.next_attempt);
+      }
     }
   }
-  if (token.empty()) {
-    ra::storage::SavedSession session;
-    if (token_store_.load(session) && session.username == user) {
-      token = session.token;
+
+  void RaEngine::start_live_start_session_after_reconnect(
+      const std::string &username, const std::string &token) {
+    rc_api_start_session_request_t params{};
+    params.username = username.c_str();
+    params.api_token = token.c_str();
+    params.game_id = RA_BK_GAME_ID;
+    params.game_hash = RA_BK_US_REV0_HASH;
+    params.hardcore = 0;
+
+    rc_api_host_t host{
+        api_host_override_.empty() ? nullptr : api_host_override_.c_str(),
+        media_host_override_.empty() ? nullptr : media_host_override_.c_str()};
+    rc_api_request_t req{};
+    if (rc_api_init_start_session_request_hosted(&req, &params, &host) !=
+        RC_OK) {
+      begin_sync_queue();
+      return;
     }
-  }
-  if (token.empty()) {
-    syncing_ = false;
-    return;
-  }
+    if (contains_hardcore_param(req.url, req.post_data)) {
+      rc_api_destroy_request(&req);
+      return;
+    }
 
-  ra::storage::LedgerLoadResult res =
-      offline_store_.load_and_verify_ledger(user);
-  if (res.corrupted) {
-    ledger_corrupted_ = true;
-    ledger_corrupted_index_ = res.corrupted_index;
-    pending_sync_count_ = 0;
-    syncing_ = false;
-    last_error_ = res.error_message;
-    RaUiEvent evt{};
-    evt.type = RA_EVT_LEDGER_CORRUPTED;
-    evt.id = static_cast<uint32_t>(
-        res.corrupted_index >= 0 ? res.corrupted_index : 0);
-    copy_cstr(evt.title, sizeof(evt.title), "Offline Ledger Corrupted");
-    copy_cstr(evt.description, sizeof(evt.description),
-              res.error_message.c_str());
-    push_event(evt);
-    return;
-  }
-
-  pending_sync_count_ = static_cast<uint32_t>(res.entries.size());
-  if (res.entries.empty()) {
-    syncing_ = false;
-    RaUiEvent evt{};
-    evt.type = RA_EVT_SYNC_COMPLETE;
-    evt.unlocked_count = sync_synced_count_;
-    evt.total_count = sync_synced_count_ + sync_failed_count_;
-    copy_cstr(evt.title, sizeof(evt.title), "Offline Unlocks Synced");
-    char msg[RA_MAX_DESC_LEN] = {};
-    std::snprintf(msg, sizeof(msg), "Synced %u queued casual unlock(s).",
-                  sync_synced_count_);
-    copy_cstr(evt.description, sizeof(evt.description), msg);
-    push_event(evt);
-    return;
-  }
-
-  const ra::storage::PendingAwardEntry next = res.entries.front();
-
-  rc_api_award_achievement_request_t params{};
-  params.username = user.c_str();
-  params.api_token = token.c_str();
-  params.achievement_id = next.achievement_id;
-  params.hardcore = 0; // Casual Mode only
-  params.game_hash = next.game_hash.c_str();
-  params.seconds_since_unlock = 0;
-
-  rc_api_host_t host{
-      api_host_override_.empty() ? nullptr : api_host_override_.c_str(),
-      media_host_override_.empty() ? nullptr : media_host_override_.c_str()};
-  rc_api_request_t req{};
-  if (rc_api_init_award_achievement_request_hosted(&req, &params, &host) !=
-      RC_OK) {
-    syncing_ = false;
-    return;
-  }
-  if (contains_hardcore_param(req.url, req.post_data)) {
+    const uint64_t gen = session_gen_;
+    std::string url = req.url ? req.url : "";
+    std::string post_data = req.post_data ? req.post_data : "";
+    std::string content_type = req.content_type ? req.content_type : "";
     rc_api_destroy_request(&req);
-    syncing_ = false;
-    return;
+
+    http_.enqueue(
+        std::move(url), std::move(post_data), std::move(content_type),
+        [this, gen, username](const ra::net::HttpResponse &resp) {
+          if (gen != session_gen_ || offline_active_) {
+            return;
+          }
+          if (resp.status_code == 200) {
+            rc_api_server_response_t api_resp{};
+            api_resp.body = resp.body.data();
+            api_resp.body_length = resp.body.size();
+            api_resp.http_status_code = resp.status_code;
+
+            rc_api_start_session_response_t ss_resp{};
+            if (rc_api_process_start_session_server_response(
+                    &ss_resp, &api_resp) == RC_OK &&
+                ss_resp.response.succeeded) {
+              std::vector<ra::storage::UnlockRecord> confirmed;
+              std::vector<uint32_t> confirmed_ids;
+              for (uint32_t i = 0; i < ss_resp.num_unlocks; ++i) {
+                confirmed.push_back(ra::storage::UnlockRecord{
+                    ss_resp.unlocks[i].achievement_id,
+                    static_cast<uint64_t>(ss_resp.unlocks[i].when)});
+                confirmed_ids.push_back(ss_resp.unlocks[i].achievement_id);
+              }
+              for (uint32_t i = 0; i < ss_resp.num_hardcore_unlocks; ++i) {
+                confirmed.push_back(ra::storage::UnlockRecord{
+                    ss_resp.hardcore_unlocks[i].achievement_id,
+                    static_cast<uint64_t>(ss_resp.hardcore_unlocks[i].when)});
+                confirmed_ids.push_back(
+                    ss_resp.hardcore_unlocks[i].achievement_id);
+              }
+              offline_store_.save_confirmed_unlocks(username, confirmed);
+              offline_store_.remove_pending_ids(username, confirmed_ids);
+              refresh_offline_status_cache();
+              summary_dirty_ = true;
+              invalidate_filtered_cache();
+            }
+            rc_api_destroy_start_session_response(&ss_resp);
+          }
+          begin_sync_queue();
+        });
   }
 
-  sync_request_in_flight_ = true;
-  const uint64_t gen = session_gen_;
-  std::string url = req.url ? req.url : "";
-  std::string post_data = req.post_data ? req.post_data : "";
-  std::string content_type = req.content_type ? req.content_type : "";
-  rc_api_destroy_request(&req);
+  void RaEngine::begin_sync_queue() {
+    if (!initialized_ || !client_ || offline_active_ || !offline_enabled_) {
+      return;
+    }
+    std::string user = current_username();
+    if (user.empty()) {
+      return;
+    }
 
-  http_.enqueue(
-      std::move(url), std::move(post_data), std::move(content_type),
-      [this, gen, user, ach_id = next.achievement_id,
-       unlocked_at = next.unlocked_at](const ra::net::HttpResponse &resp) {
-        sync_request_in_flight_ = false;
-        if (gen != session_gen_ || user != current_username() ||
-            offline_active_) {
-          return;
-        }
+    ra::storage::LedgerLoadResult res =
+        offline_store_.load_and_verify_ledger(user);
+    if (res.corrupted) {
+      ledger_corrupted_ = true;
+      ledger_corrupted_index_ = res.corrupted_index;
+      pending_sync_count_ = 0;
+      syncing_ = false;
+      last_error_ = res.error_message;
+      RaUiEvent evt{};
+      evt.type = RA_EVT_LEDGER_CORRUPTED;
+      evt.id = static_cast<uint32_t>(
+          res.corrupted_index >= 0 ? res.corrupted_index : 0);
+      copy_cstr(evt.title, sizeof(evt.title), "Offline Ledger Corrupted");
+      copy_cstr(evt.description, sizeof(evt.description),
+                res.error_message.c_str());
+      push_event(evt);
+      return;
+    }
 
-        if (resp.status_code == 401 || resp.status_code == 403) {
-          syncing_ = false;
-          last_error_ = "RetroAchievements session expired — sign in again "
-                        "to sync queued unlocks.";
-          RaUiEvent evt{};
-          evt.type = RA_EVT_SERVER_ERROR;
-          evt.id = ach_id;
-          copy_cstr(evt.title, sizeof(evt.title), "Sync Paused");
-          copy_cstr(evt.description, sizeof(evt.description),
-                    last_error_.c_str());
-          push_event(evt);
-          return;
-        }
+    ledger_corrupted_ = false;
+    ledger_corrupted_index_ = -1;
+    pending_sync_count_ = static_cast<uint32_t>(res.entries.size());
+    if (res.entries.empty()) {
+      syncing_ = false;
+      return;
+    }
 
-        if (resp.status_code < 0 || resp.status_code == 429 ||
-            resp.status_code >= 500) {
-          sync_consecutive_net_errors_++;
-          if (sync_consecutive_net_errors_ >= 3) {
+    syncing_ = true;
+    sync_consecutive_net_errors_ = 0;
+    sync_synced_count_ = 0;
+    sync_failed_count_ = 0;
+    next_sync_time_ms_ = 0;
+  }
+
+  void RaEngine::step_sync_queue() {
+    if (!syncing_ || sync_request_in_flight_ || offline_active_ || !client_ ||
+        !initialized_) {
+      return;
+    }
+    rc_clock_t now = s_get_time_ms(client_);
+    if (next_sync_time_ms_ != 0 && now < next_sync_time_ms_) {
+      return;
+    }
+
+    std::string user = current_username();
+    if (user.empty()) {
+      syncing_ = false;
+      return;
+    }
+
+    std::string token;
+    if (const rc_client_user_t *u = rc_client_get_user_info(client_)) {
+      if (u->token && u->token[0]) {
+        token = u->token;
+      }
+    }
+    if (token.empty()) {
+      ra::storage::SavedSession session;
+      if (token_store_.load(session) && session.username == user) {
+        token = session.token;
+      }
+    }
+    if (token.empty()) {
+      syncing_ = false;
+      return;
+    }
+
+    ra::storage::LedgerLoadResult res =
+        offline_store_.load_and_verify_ledger(user);
+    if (res.corrupted) {
+      ledger_corrupted_ = true;
+      ledger_corrupted_index_ = res.corrupted_index;
+      pending_sync_count_ = 0;
+      syncing_ = false;
+      last_error_ = res.error_message;
+      RaUiEvent evt{};
+      evt.type = RA_EVT_LEDGER_CORRUPTED;
+      evt.id = static_cast<uint32_t>(
+          res.corrupted_index >= 0 ? res.corrupted_index : 0);
+      copy_cstr(evt.title, sizeof(evt.title), "Offline Ledger Corrupted");
+      copy_cstr(evt.description, sizeof(evt.description),
+                res.error_message.c_str());
+      push_event(evt);
+      return;
+    }
+
+    pending_sync_count_ = static_cast<uint32_t>(res.entries.size());
+    if (res.entries.empty()) {
+      syncing_ = false;
+      RaUiEvent evt{};
+      evt.type = RA_EVT_SYNC_COMPLETE;
+      evt.unlocked_count = sync_synced_count_;
+      evt.total_count = sync_synced_count_ + sync_failed_count_;
+      copy_cstr(evt.title, sizeof(evt.title), "Offline Unlocks Synced");
+      char msg[RA_MAX_DESC_LEN] = {};
+      std::snprintf(msg, sizeof(msg), "Synced %u queued casual unlock(s).",
+                    sync_synced_count_);
+      copy_cstr(evt.description, sizeof(evt.description), msg);
+      push_event(evt);
+      return;
+    }
+
+    const ra::storage::PendingAwardEntry next = res.entries.front();
+
+    rc_api_award_achievement_request_t params{};
+    params.username = user.c_str();
+    params.api_token = token.c_str();
+    params.achievement_id = next.achievement_id;
+    params.hardcore = 0; // Casual Mode only
+    params.game_hash = next.game_hash.c_str();
+    params.seconds_since_unlock = 0;
+
+    rc_api_host_t host{
+        api_host_override_.empty() ? nullptr : api_host_override_.c_str(),
+        media_host_override_.empty() ? nullptr : media_host_override_.c_str()};
+    rc_api_request_t req{};
+    if (rc_api_init_award_achievement_request_hosted(&req, &params, &host) !=
+        RC_OK) {
+      syncing_ = false;
+      return;
+    }
+    if (contains_hardcore_param(req.url, req.post_data)) {
+      rc_api_destroy_request(&req);
+      syncing_ = false;
+      return;
+    }
+
+    sync_request_in_flight_ = true;
+    const uint64_t gen = session_gen_;
+    std::string url = req.url ? req.url : "";
+    std::string post_data = req.post_data ? req.post_data : "";
+    std::string content_type = req.content_type ? req.content_type : "";
+    rc_api_destroy_request(&req);
+
+    http_.enqueue(
+        std::move(url), std::move(post_data), std::move(content_type),
+        [this, gen, user, ach_id = next.achievement_id,
+         unlocked_at = next.unlocked_at](const ra::net::HttpResponse &resp) {
+          sync_request_in_flight_ = false;
+          if (gen != session_gen_ || user != current_username() ||
+              offline_active_) {
+            return;
+          }
+
+          if (resp.status_code == 401 || resp.status_code == 403) {
             syncing_ = false;
-            last_error_ = "Network unavailable — queued unlocks preserved "
-                          "for next sync.";
+            last_error_ = "RetroAchievements session expired — sign in again "
+                          "to sync queued unlocks.";
             RaUiEvent evt{};
             evt.type = RA_EVT_SERVER_ERROR;
             evt.id = ach_id;
@@ -945,139 +1095,156 @@ void RaEngine::step_sync_queue() {
             push_event(evt);
             return;
           }
-          next_sync_time_ms_ =
-              s_get_time_ms(client_) + 2000u * sync_consecutive_net_errors_;
-          return;
-        }
 
-        rc_api_server_response_t api_resp{};
-        api_resp.body = resp.body.data();
-        api_resp.body_length = resp.body.size();
-        api_resp.http_status_code = resp.status_code;
-
-        rc_api_award_achievement_response_t award_resp{};
-        int rc = rc_api_process_award_achievement_server_response(&award_resp,
-                                                                  &api_resp);
-
-        if (resp.status_code == 200 && rc == RC_OK &&
-            award_resp.response.succeeded) {
-          sync_consecutive_net_errors_ = 0;
-          offline_store_.add_confirmed_unlock(user, ach_id, unlocked_at);
-          offline_store_.remove_pending_ids(user, {ach_id});
-
-          ra::storage::CachedProfile prof{};
-          if (offline_store_.load_profile(user, prof)) {
-            if (award_resp.new_player_score > 0) {
-              prof.score = award_resp.new_player_score;
+          if (resp.status_code < 0 || resp.status_code == 429 ||
+              resp.status_code >= 500) {
+            sync_consecutive_net_errors_++;
+            if (sync_consecutive_net_errors_ >= 3) {
+              syncing_ = false;
+              last_error_ = "Network unavailable — queued unlocks preserved "
+                            "for next sync.";
+              RaUiEvent evt{};
+              evt.type = RA_EVT_SERVER_ERROR;
+              evt.id = ach_id;
+              copy_cstr(evt.title, sizeof(evt.title), "Sync Paused");
+              copy_cstr(evt.description, sizeof(evt.description),
+                        last_error_.c_str());
+              push_event(evt);
+              return;
             }
-            if (award_resp.new_player_score_softcore > 0) {
-              prof.score_softcore = award_resp.new_player_score_softcore;
-            }
-            prof.cached_at = epoch_seconds_now();
-            offline_store_.save_profile(prof);
-          }
-
-          sync_synced_count_++;
-          refresh_offline_status_cache();
-
-          if (pending_sync_count_ == 0 && !ledger_corrupted_) {
-            syncing_ = false;
-            RaUiEvent evt{};
-            evt.type = RA_EVT_SYNC_COMPLETE;
-            evt.unlocked_count = sync_synced_count_;
-            evt.total_count = sync_synced_count_ + sync_failed_count_;
-            copy_cstr(evt.title, sizeof(evt.title), "Offline Unlocks Synced");
-            char msg[RA_MAX_DESC_LEN] = {};
-            if (sync_failed_count_ > 0) {
-              std::snprintf(msg, sizeof(msg),
-                            "Synced %u queued unlock(s); %u quarantined.",
-                            sync_synced_count_, sync_failed_count_);
-            } else {
-              std::snprintf(msg, sizeof(msg),
-                            "Synced %u queued casual unlock(s).",
-                            sync_synced_count_);
-            }
-            copy_cstr(evt.description, sizeof(evt.description), msg);
-            push_event(evt);
-          } else {
-            next_sync_time_ms_ = s_get_time_ms(client_) + sync_pace_ms_;
-          }
-        } else if (is_auth_error_message(award_resp.response.error_message)) {
-          syncing_ = false;
-          last_error_ =
-              award_resp.response.error_message
-                  ? award_resp.response.error_message
-                  : "Authentication required to sync offline unlocks.";
-          RaUiEvent evt{};
-          evt.type = RA_EVT_SERVER_ERROR;
-          evt.id = ach_id;
-          copy_cstr(evt.title, sizeof(evt.title), "Sync Paused");
-          copy_cstr(evt.description, sizeof(evt.description),
-                    last_error_.c_str());
-          push_event(evt);
-        } else {
-          sync_consecutive_net_errors_ = 0;
-          std::string reason =
-              (award_resp.response.error_message &&
-               award_resp.response.error_message[0])
-                  ? award_resp.response.error_message
-                  : ("HTTP " + std::to_string(resp.status_code));
-          bool quarantined = false;
-          offline_store_.increment_entry_fail_count(
-              user, ach_id, kMaxSyncFailuresPerEntry, reason, quarantined);
-          if (quarantined) {
-            sync_failed_count_++;
-          }
-          refresh_offline_status_cache();
-          if (pending_sync_count_ == 0 && !ledger_corrupted_) {
-            syncing_ = false;
-            RaUiEvent evt{};
-            evt.type = RA_EVT_SYNC_COMPLETE;
-            evt.unlocked_count = sync_synced_count_;
-            evt.total_count = sync_synced_count_ + sync_failed_count_;
-            copy_cstr(evt.title, sizeof(evt.title), "Offline Sync Finished");
-            char msg[RA_MAX_DESC_LEN] = {};
-            std::snprintf(msg, sizeof(msg),
-                          "Synced %u unlock(s); %u quarantined.",
-                          sync_synced_count_, sync_failed_count_);
-            copy_cstr(evt.description, sizeof(evt.description), msg);
-            push_event(evt);
-          } else {
             next_sync_time_ms_ =
-                s_get_time_ms(client_) + (quarantined ? 0 : sync_pace_ms_);
+                s_get_time_ms(client_) + 2000u * sync_consecutive_net_errors_;
+            return;
           }
+
+          rc_api_server_response_t api_resp{};
+          api_resp.body = resp.body.data();
+          api_resp.body_length = resp.body.size();
+          api_resp.http_status_code = resp.status_code;
+
+          rc_api_award_achievement_response_t award_resp{};
+          int rc = rc_api_process_award_achievement_server_response(&award_resp,
+                                                                    &api_resp);
+
+          if (resp.status_code == 200 && rc == RC_OK &&
+              award_resp.response.succeeded) {
+            sync_consecutive_net_errors_ = 0;
+            offline_store_.add_confirmed_unlock(user, ach_id, unlocked_at);
+            offline_store_.remove_pending_ids(user, {ach_id});
+
+            ra::storage::CachedProfile prof{};
+            if (offline_store_.load_profile(user, prof)) {
+              if (award_resp.new_player_score > 0) {
+                prof.score = award_resp.new_player_score;
+              }
+              if (award_resp.new_player_score_softcore > 0) {
+                prof.score_softcore = award_resp.new_player_score_softcore;
+              }
+              prof.cached_at = epoch_seconds_now();
+              offline_store_.save_profile(prof);
+            }
+
+            sync_synced_count_++;
+            refresh_offline_status_cache();
+
+            if (pending_sync_count_ == 0 && !ledger_corrupted_) {
+              syncing_ = false;
+              RaUiEvent evt{};
+              evt.type = RA_EVT_SYNC_COMPLETE;
+              evt.unlocked_count = sync_synced_count_;
+              evt.total_count = sync_synced_count_ + sync_failed_count_;
+              copy_cstr(evt.title, sizeof(evt.title), "Offline Unlocks Synced");
+              char msg[RA_MAX_DESC_LEN] = {};
+              if (sync_failed_count_ > 0) {
+                std::snprintf(msg, sizeof(msg),
+                              "Synced %u queued unlock(s); %u quarantined.",
+                              sync_synced_count_, sync_failed_count_);
+              } else {
+                std::snprintf(msg, sizeof(msg),
+                              "Synced %u queued casual unlock(s).",
+                              sync_synced_count_);
+              }
+              copy_cstr(evt.description, sizeof(evt.description), msg);
+              push_event(evt);
+            } else {
+              next_sync_time_ms_ = s_get_time_ms(client_) + sync_pace_ms_;
+            }
+          } else if (is_auth_error_message(award_resp.response.error_message)) {
+            syncing_ = false;
+            last_error_ =
+                award_resp.response.error_message
+                    ? award_resp.response.error_message
+                    : "Authentication required to sync offline unlocks.";
+            RaUiEvent evt{};
+            evt.type = RA_EVT_SERVER_ERROR;
+            evt.id = ach_id;
+            copy_cstr(evt.title, sizeof(evt.title), "Sync Paused");
+            copy_cstr(evt.description, sizeof(evt.description),
+                      last_error_.c_str());
+            push_event(evt);
+          } else {
+            sync_consecutive_net_errors_ = 0;
+            std::string reason =
+                (award_resp.response.error_message &&
+                 award_resp.response.error_message[0])
+                    ? award_resp.response.error_message
+                    : ("HTTP " + std::to_string(resp.status_code));
+            bool quarantined = false;
+            offline_store_.increment_entry_fail_count(
+                user, ach_id, kMaxSyncFailuresPerEntry, reason, quarantined);
+            if (quarantined) {
+              sync_failed_count_++;
+            }
+            refresh_offline_status_cache();
+            if (pending_sync_count_ == 0 && !ledger_corrupted_) {
+              syncing_ = false;
+              RaUiEvent evt{};
+              evt.type = RA_EVT_SYNC_COMPLETE;
+              evt.unlocked_count = sync_synced_count_;
+              evt.total_count = sync_synced_count_ + sync_failed_count_;
+              copy_cstr(evt.title, sizeof(evt.title), "Offline Sync Finished");
+              char msg[RA_MAX_DESC_LEN] = {};
+              std::snprintf(msg, sizeof(msg),
+                            "Synced %u unlock(s); %u quarantined.",
+                            sync_synced_count_, sync_failed_count_);
+              copy_cstr(evt.description, sizeof(evt.description), msg);
+              push_event(evt);
+            } else {
+              next_sync_time_ms_ =
+                  s_get_time_ms(client_) + (quarantined ? 0 : sync_pace_ms_);
+            }
+          }
+
+          rc_api_destroy_award_achievement_response(&award_resp);
+        });
+  }
+
+  void RaEngine::queue_all_badges_for_offline_cache() {
+    bg_badge_queue_.clear();
+    if (!client_ || !rc_client_is_game_loaded(client_) || offline_active_ ||
+        !offline_enabled_) {
+      return;
+    }
+
+    int category = unofficial_enabled_
+                       ? RC_CLIENT_ACHIEVEMENT_CATEGORY_CORE_AND_UNOFFICIAL
+                       : RC_CLIENT_ACHIEVEMENT_CATEGORY_CORE;
+    rc_client_achievement_list_t *list = rc_client_create_achievement_list(
+        client_, category, RC_CLIENT_ACHIEVEMENT_LIST_GROUPING_LOCK_STATE);
+    if (!list) {
+      return;
+    }
+
+    for (uint32_t b = 0; b < list->num_buckets; ++b) {
+      const rc_client_achievement_bucket_t &bucket = list->buckets[b];
+      for (uint32_t i = 0; i < bucket.num_achievements; ++i) {
+        const rc_client_achievement_t *ach = bucket.achievements[i];
+        if (!ach) {
+          continue;
         }
-
-        rc_api_destroy_award_achievement_response(&award_resp);
-      });
-}
-
-void RaEngine::queue_all_badges_for_offline_cache() {
-  bg_badge_queue_.clear();
-  if (!client_ || !rc_client_is_game_loaded(client_) || offline_active_ ||
-      !offline_enabled_) {
-    return;
-  }
-
-  int category = unofficial_enabled_
-                     ? RC_CLIENT_ACHIEVEMENT_CATEGORY_CORE_AND_UNOFFICIAL
-                     : RC_CLIENT_ACHIEVEMENT_CATEGORY_CORE;
-  rc_client_achievement_list_t *list = rc_client_create_achievement_list(
-      client_, category, RC_CLIENT_ACHIEVEMENT_LIST_GROUPING_LOCK_STATE);
-  if (!list) {
-    return;
-  }
-
-  for (uint32_t b = 0; b < list->num_buckets; ++b) {
-    const rc_client_achievement_bucket_t &bucket = list->buckets[b];
-    for (uint32_t i = 0; i < bucket.num_achievements; ++i) {
-      const rc_client_achievement_t *ach = bucket.achievements[i];
-      if (!ach) {
-        continue;
-      }
-      for (int v = 0; v < 2; ++v) {
-        bool locked = (v == 1);
-        std::string key = make_ach_badge_key(ach, locked);
+        for (int v = 0; v < 2; ++v) {
+          bool locked = (v == 1);
+          std::string key = make_ach_badge_key(ach, locked);
           if (key.empty()) {
             continue;
           }
@@ -1880,6 +2047,16 @@ void RaEngine::queue_all_badges_for_offline_cache() {
         resp.status_code = 200;
         resp.body = ra::storage::OfflineStore::build_offline_award_json(
             ach_id, prof.score, prof.score_softcore, remaining);
+
+        if (!manual_offline_session_ && !auto_reconnect_paused_auth_ &&
+            client_) {
+          rc_clock_t now = s_get_time_ms(client_);
+          uint64_t cooldown = std::min<uint64_t>(reconnect_initial_ms_, 2000u);
+          if (last_reconnect_probe_ms_ == 0 ||
+              (now - last_reconnect_probe_ms_) >= cooldown) {
+            next_reconnect_probe_ms_ = now;
+          }
+        }
       } else {
         ledger_corrupted_ = true;
         last_error_ = err;
@@ -1950,11 +2127,46 @@ void RaEngine::queue_all_badges_for_offline_cache() {
     std::string game_hash = extract_form_param(params, "m");
     const uint64_t gen = self->session_gen_;
 
-    self->http_.enqueue(
+    self->enqueue_online_server_call(
         std::move(url), std::move(post_data), std::move(content_type),
-        [self, gen, api_name, req_user, ach_id_str, game_hash, callback,
-         callback_data](const ra::net::HttpResponse &http_resp) {
-          if (!callback || gen != self->session_gen_) {
+        std::move(api_name), std::move(req_user), std::move(ach_id_str),
+        std::move(game_hash), gen, callback, callback_data, 1);
+      }
+
+      void RaEngine::enqueue_online_server_call(
+          std::string url, std::string post_data, std::string content_type,
+          std::string api_name, std::string req_user, std::string ach_id_str,
+          std::string game_hash, uint64_t gen,
+          rc_client_server_callback_t callback, void *callback_data,
+          int attempt) {
+    http_.enqueue(
+        url, post_data, content_type,
+        [this, gen, url, post_data, content_type, api_name, req_user,
+         ach_id_str, game_hash, callback, callback_data,
+         attempt](const ra::net::HttpResponse &http_resp) {
+          if (!callback || gen != session_gen_) {
+            return;
+          }
+
+          if (http_resp.status_code < 0 &&
+              (api_name == "login2" || api_name == "achievementsets" ||
+               api_name == "startsession") &&
+              attempt < max_boot_attempts_ && !offline_active_) {
+            PendingBootRetry retry;
+            retry.url = url;
+            retry.post_data = post_data;
+            retry.content_type = content_type;
+            retry.api_name = api_name;
+            retry.req_user = req_user;
+            retry.ach_id_str = ach_id_str;
+            retry.game_hash = game_hash;
+            retry.gen = gen;
+            retry.callback = callback;
+            retry.callback_data = callback_data;
+            retry.next_attempt = attempt + 1;
+            retry.due_ms =
+                (client_ ? s_get_time_ms(client_) : 0) + boot_retry_delay_ms_;
+            pending_boot_retries_.push_back(std::move(retry));
             return;
           }
 
@@ -1971,7 +2183,7 @@ void RaEngine::queue_all_badges_for_offline_cache() {
                     (login_resp.username && login_resp.username[0])
                         ? login_resp.username
                         : req_user;
-                self->active_username_ = uname;
+                active_username_ = uname;
 
                 ra::storage::CachedProfile prof{};
                 prof.username = uname;
@@ -1982,252 +2194,250 @@ void RaEngine::queue_all_badges_for_offline_cache() {
                 prof.score = login_resp.score;
                 prof.score_softcore = login_resp.score_softcore;
                 prof.cached_at = epoch_seconds_now();
-                self->offline_store_.save_profile(prof);
-                self->refresh_offline_status_cache();
+                offline_store_.save_profile(prof);
+                refresh_offline_status_cache();
               }
               rc_api_destroy_login_response(&login_resp);
-            } else if (http_resp.status_code < 0 && self->offline_enabled_ &&
-                       self->auto_login_attempt_) {
+            } else if (http_resp.status_code < 0 && offline_enabled_ &&
+                       auto_login_attempt_) {
               ra::storage::SavedSession saved;
-              if (self->token_store_.load(saved) &&
+              if (token_store_.load(saved) &&
                   (req_user.empty() || req_user == saved.username) &&
-                  self->offline_store_.has_cached_bundle(saved.username)) {
-                ra::storage::CachedProfile prof{};
-                self->offline_store_.load_profile(saved.username, prof);
-                self->offline_active_ = true;
-                self->disconnected_ = true;
-                self->active_username_ = saved.username;
-                self->refresh_offline_status_cache();
+                  offline_store_.has_cached_bundle(saved.username)) {
+                    ra::storage::CachedProfile prof{};
+                    offline_store_.load_profile(saved.username, prof);
+                    enter_offline_fallback();
+                    active_username_ = saved.username;
+                    refresh_offline_status_cache();
 
-                std::string body =
-                    ra::storage::OfflineStore::build_offline_login_json(
-                        saved.username, saved.token, prof);
-                rc_api_server_response_t api_resp{body.data(), body.size(),
-                                                  200};
-                callback(&api_resp, callback_data);
-                return;
-              }
-            }
-          } else if (api_name == "achievementsets") {
-            std::string user = !self->current_username().empty()
-                                   ? self->current_username()
-                                   : req_user;
-            if (http_resp.status_code == 200) {
-              rc_api_server_response_t tmp_resp{http_resp.body.data(),
-                                                http_resp.body.size(), 200};
-              rc_api_fetch_game_sets_response_t sets_resp{};
-              if (rc_api_process_fetch_game_sets_server_response(
-                      &sets_resp, &tmp_resp) == RC_OK &&
-                  sets_resp.response.succeeded && !user.empty()) {
-                self->offline_store_.save_achievement_sets(user,
-                                                           http_resp.body);
-                self->refresh_offline_status_cache();
-              }
-              rc_api_destroy_fetch_game_sets_response(&sets_resp);
-            } else if (http_resp.status_code < 0 && self->offline_enabled_ &&
-                       !user.empty()) {
-              std::string cached_sets;
-              if (self->offline_store_.load_achievement_sets(user,
-                                                             cached_sets)) {
-                self->offline_active_ = true;
-                self->disconnected_ = true;
-                rc_api_server_response_t api_resp{cached_sets.data(),
-                                                  cached_sets.size(), 200};
-                callback(&api_resp, callback_data);
-                return;
-              }
-            }
-          } else if (api_name == "startsession") {
-            std::string user = !self->current_username().empty()
-                                   ? self->current_username()
-                                   : req_user;
-            if (http_resp.status_code == 200 && !user.empty()) {
-              rc_api_server_response_t tmp_resp{http_resp.body.data(),
-                                                http_resp.body.size(), 200};
-              rc_api_start_session_response_t ss_resp{};
-              if (rc_api_process_start_session_server_response(
-                      &ss_resp, &tmp_resp) == RC_OK &&
-                  ss_resp.response.succeeded) {
-                std::vector<ra::storage::UnlockRecord> confirmed;
-                std::vector<uint32_t> confirmed_ids;
-                for (uint32_t i = 0; i < ss_resp.num_unlocks; ++i) {
-                  confirmed.push_back(ra::storage::UnlockRecord{
-                      ss_resp.unlocks[i].achievement_id,
-                      static_cast<uint64_t>(ss_resp.unlocks[i].when)});
-                  confirmed_ids.push_back(ss_resp.unlocks[i].achievement_id);
-                }
-                for (uint32_t i = 0; i < ss_resp.num_hardcore_unlocks; ++i) {
-                  confirmed.push_back(ra::storage::UnlockRecord{
-                      ss_resp.hardcore_unlocks[i].achievement_id,
-                      static_cast<uint64_t>(ss_resp.hardcore_unlocks[i].when)});
-                  confirmed_ids.push_back(
-                      ss_resp.hardcore_unlocks[i].achievement_id);
-                }
-                self->offline_store_.save_confirmed_unlocks(user, confirmed);
-                self->summary_dirty_ = true;
-                self->invalidate_filtered_cache();
-
-                ra::storage::LedgerLoadResult ledger =
-                    self->offline_store_.load_and_verify_ledger(user);
-                if (ledger.corrupted) {
-                  self->ledger_corrupted_ = true;
-                  self->ledger_corrupted_index_ = ledger.corrupted_index;
-                  self->pending_sync_count_ = 0;
-                  self->last_error_ = ledger.error_message;
-                  RaUiEvent evt{};
-                  evt.type = RA_EVT_LEDGER_CORRUPTED;
-                  evt.id = static_cast<uint32_t>(
-                      ledger.corrupted_index >= 0 ? ledger.corrupted_index : 0);
-                  copy_cstr(evt.title, sizeof(evt.title),
-                            "Offline Ledger Corrupted");
-                  copy_cstr(evt.description, sizeof(evt.description),
-                            ledger.error_message.c_str());
-                  self->push_event(evt);
-                } else if (!ledger.entries.empty()) {
-                  self->offline_store_.remove_pending_ids(user, confirmed_ids);
-                  ra::storage::LedgerLoadResult remaining =
-                      self->offline_store_.load_and_verify_ledger(user);
-                  self->ledger_corrupted_ = false;
-                  self->ledger_corrupted_index_ = -1;
-                  self->pending_sync_count_ =
-                      static_cast<uint32_t>(remaining.entries.size());
-
-                  if (!remaining.entries.empty()) {
-                    std::string merged_json =
-                        ra::storage::OfflineStore::build_start_session_json(
-                            confirmed, remaining.entries,
-                            ss_resp.server_now > 0
-                                ? static_cast<uint64_t>(ss_resp.server_now)
-                                : epoch_seconds_now());
-                    rc_api_destroy_start_session_response(&ss_resp);
-                    rc_api_server_response_t api_resp{merged_json.data(),
-                                                      merged_json.size(), 200};
+                    std::string body =
+                        ra::storage::OfflineStore::build_offline_login_json(
+                            saved.username, saved.token, prof);
+                    rc_api_server_response_t api_resp{body.data(), body.size(),
+                                                      200};
                     callback(&api_resp, callback_data);
                     return;
                   }
+            }
+            } else if (api_name == "achievementsets") {
+              std::string user =
+                  !current_username().empty() ? current_username() : req_user;
+              if (http_resp.status_code == 200) {
+                rc_api_server_response_t tmp_resp{http_resp.body.data(),
+                                                  http_resp.body.size(), 200};
+                rc_api_fetch_game_sets_response_t sets_resp{};
+                if (rc_api_process_fetch_game_sets_server_response(
+                        &sets_resp, &tmp_resp) == RC_OK &&
+                    sets_resp.response.succeeded && !user.empty()) {
+                  offline_store_.save_achievement_sets(user, http_resp.body);
+                  refresh_offline_status_cache();
+                }
+                rc_api_destroy_fetch_game_sets_response(&sets_resp);
+            } else if (http_resp.status_code < 0 && offline_enabled_ &&
+                       !user.empty()) {
+              std::string cached_sets;
+                if (offline_store_.load_achievement_sets(user, cached_sets)) {
+                  enter_offline_fallback();
+                  rc_api_server_response_t api_resp{cached_sets.data(),
+                                                    cached_sets.size(), 200};
+                  callback(&api_resp, callback_data);
+                  return;
                 }
               }
-              rc_api_destroy_start_session_response(&ss_resp);
-            } else if (http_resp.status_code < 0 && self->offline_enabled_ &&
+            } else if (api_name == "startsession") {
+              std::string user =
+                  !current_username().empty() ? current_username() : req_user;
+              if (http_resp.status_code == 200 && !user.empty()) {
+                rc_api_server_response_t tmp_resp{http_resp.body.data(),
+                                                  http_resp.body.size(), 200};
+                rc_api_start_session_response_t ss_resp{};
+                if (rc_api_process_start_session_server_response(
+                        &ss_resp, &tmp_resp) == RC_OK &&
+                    ss_resp.response.succeeded) {
+                  std::vector<ra::storage::UnlockRecord> confirmed;
+                  std::vector<uint32_t> confirmed_ids;
+                  for (uint32_t i = 0; i < ss_resp.num_unlocks; ++i) {
+                    confirmed.push_back(ra::storage::UnlockRecord{
+                        ss_resp.unlocks[i].achievement_id,
+                        static_cast<uint64_t>(ss_resp.unlocks[i].when)});
+                    confirmed_ids.push_back(ss_resp.unlocks[i].achievement_id);
+                  }
+                  for (uint32_t i = 0; i < ss_resp.num_hardcore_unlocks; ++i) {
+                    confirmed.push_back(ra::storage::UnlockRecord{
+                        ss_resp.hardcore_unlocks[i].achievement_id,
+                        static_cast<uint64_t>(
+                            ss_resp.hardcore_unlocks[i].when)});
+                    confirmed_ids.push_back(
+                        ss_resp.hardcore_unlocks[i].achievement_id);
+                  }
+                  offline_store_.save_confirmed_unlocks(user, confirmed);
+                  summary_dirty_ = true;
+                  invalidate_filtered_cache();
+
+                  ra::storage::LedgerLoadResult ledger =
+                  offline_store_.load_and_verify_ledger(user);
+                  if (ledger.corrupted) {
+                    ledger_corrupted_ = true;
+                    ledger_corrupted_index_ = ledger.corrupted_index;
+                    pending_sync_count_ = 0;
+                    last_error_ = ledger.error_message;
+                    RaUiEvent evt{};
+                    evt.type = RA_EVT_LEDGER_CORRUPTED;
+                    evt.id = static_cast<uint32_t>(ledger.corrupted_index >= 0
+                                                       ? ledger.corrupted_index
+                                                       : 0);
+                    copy_cstr(evt.title, sizeof(evt.title),
+                              "Offline Ledger Corrupted");
+                    copy_cstr(evt.description, sizeof(evt.description),
+                              ledger.error_message.c_str());
+                    push_event(evt);
+                  } else if (!ledger.entries.empty()) {
+                    offline_store_.remove_pending_ids(user, confirmed_ids);
+                    ra::storage::LedgerLoadResult remaining =
+                        offline_store_.load_and_verify_ledger(user);
+                    ledger_corrupted_ = false;
+                    ledger_corrupted_index_ = -1;
+                    pending_sync_count_ =
+                        static_cast<uint32_t>(remaining.entries.size());
+
+                    if (!remaining.entries.empty()) {
+                      std::string merged_json =
+                          ra::storage::OfflineStore::build_start_session_json(
+                              confirmed, remaining.entries,
+                              ss_resp.server_now > 0
+                                  ? static_cast<uint64_t>(ss_resp.server_now)
+                                  : epoch_seconds_now());
+                      rc_api_destroy_start_session_response(&ss_resp);
+                      rc_api_server_response_t api_resp{
+                          merged_json.data(), merged_json.size(), 200};
+                      callback(&api_resp, callback_data);
+                      return;
+                    }
+                  }
+                }
+                rc_api_destroy_start_session_response(&ss_resp);
+            } else if (http_resp.status_code < 0 && offline_enabled_ &&
                        !user.empty() &&
-                       self->offline_store_.has_cached_bundle(user)) {
-              self->offline_active_ = true;
-              self->disconnected_ = true;
-              std::vector<ra::storage::UnlockRecord> confirmed;
-              self->offline_store_.load_confirmed_unlocks(user, confirmed);
-              ra::storage::LedgerLoadResult ledger =
-                  self->offline_store_.load_and_verify_ledger(user);
-              std::vector<ra::storage::PendingAwardEntry> pending;
-              if (!ledger.corrupted) {
-                pending = std::move(ledger.entries);
-                self->pending_sync_count_ =
-                    static_cast<uint32_t>(pending.size());
-              }
-              std::string body =
-                  ra::storage::OfflineStore::build_start_session_json(
-                      confirmed, pending, epoch_seconds_now());
-              rc_api_server_response_t api_resp{body.data(), body.size(), 200};
-              callback(&api_resp, callback_data);
-              return;
-            }
-          } else if (api_name == "awardachievement") {
-            std::string user = !self->current_username().empty()
-                                   ? self->current_username()
-                                   : req_user;
-            uint32_t ach_id = static_cast<uint32_t>(
-                std::strtoul(ach_id_str.c_str(), nullptr, 10));
-            if (http_resp.status_code == 200 && !user.empty() && ach_id != 0) {
-              rc_api_server_response_t tmp_resp{http_resp.body.data(),
-                                                http_resp.body.size(), 200};
-              rc_api_award_achievement_response_t award_resp{};
-              if (rc_api_process_award_achievement_server_response(
-                      &award_resp, &tmp_resp) == RC_OK &&
-                  award_resp.response.succeeded) {
-                self->offline_store_.add_confirmed_unlock(user, ach_id,
-                                                          epoch_seconds_now());
-                self->offline_store_.remove_pending_ids(user, {ach_id});
+                       offline_store_.has_cached_bundle(user)) {
+                         enter_offline_fallback();
+                         std::vector<ra::storage::UnlockRecord> confirmed;
+                         offline_store_.load_confirmed_unlocks(user, confirmed);
+                         ra::storage::LedgerLoadResult ledger =
+                         offline_store_.load_and_verify_ledger(user);
+                         std::vector<ra::storage::PendingAwardEntry> pending;
+                         if (!ledger.corrupted) {
+                           pending = std::move(ledger.entries);
+                           pending_sync_count_ =
+                               static_cast<uint32_t>(pending.size());
+                         }
+                         std::string body = ra::storage::OfflineStore::
+                             build_start_session_json(confirmed, pending,
+                                                      epoch_seconds_now());
+                         rc_api_server_response_t api_resp{body.data(),
+                                                           body.size(), 200};
+                         callback(&api_resp, callback_data);
+                         return;
+                       }
+            } else if (api_name == "awardachievement") {
+              std::string user =
+                  !current_username().empty() ? current_username() : req_user;
+              uint32_t ach_id = static_cast<uint32_t>(
+                  std::strtoul(ach_id_str.c_str(), nullptr, 10));
+              if (http_resp.status_code == 200 && !user.empty() &&
+                  ach_id != 0) {
+                rc_api_server_response_t tmp_resp{http_resp.body.data(),
+                                                  http_resp.body.size(), 200};
+                rc_api_award_achievement_response_t award_resp{};
+                if (rc_api_process_award_achievement_server_response(
+                        &award_resp, &tmp_resp) == RC_OK &&
+                    award_resp.response.succeeded) {
+                  offline_store_.add_confirmed_unlock(user, ach_id,
+                                                      epoch_seconds_now());
+                  offline_store_.remove_pending_ids(user, {ach_id});
 
-                ra::storage::CachedProfile prof{};
-                if (self->offline_store_.load_profile(user, prof)) {
-                  if (award_resp.new_player_score > 0) {
-                    prof.score = award_resp.new_player_score;
+                  ra::storage::CachedProfile prof{};
+                    if (offline_store_.load_profile(user, prof)) {
+                      if (award_resp.new_player_score > 0) {
+                        prof.score = award_resp.new_player_score;
+                      }
+                      if (award_resp.new_player_score_softcore > 0) {
+                        prof.score_softcore =
+                            award_resp.new_player_score_softcore;
+                      }
+                      prof.cached_at = epoch_seconds_now();
+                      offline_store_.save_profile(prof);
+                    }
+                    refresh_offline_status_cache();
+                    summary_dirty_ = true;
+                    invalidate_filtered_cache();
                   }
-                  if (award_resp.new_player_score_softcore > 0) {
-                    prof.score_softcore = award_resp.new_player_score_softcore;
-                  }
-                  prof.cached_at = epoch_seconds_now();
-                  self->offline_store_.save_profile(prof);
-                }
-                self->refresh_offline_status_cache();
-                self->summary_dirty_ = true;
-                self->invalidate_filtered_cache();
-              }
-              rc_api_destroy_award_achievement_response(&award_resp);
-            } else if (http_resp.status_code < 0 && self->offline_enabled_ &&
-                       !user.empty() && ach_id != 0) {
-              std::string err;
-              std::string hash =
-                  game_hash.empty() ? RA_BK_US_REV0_HASH : game_hash;
-              if (!self->offline_store_.append_pending_unlock(
+                  rc_api_destroy_award_achievement_response(&award_resp);
+              } else if (http_resp.status_code < 0 && offline_enabled_ &&
+                         !user.empty() && ach_id != 0) {
+                std::string err;
+                std::string hash =
+                    game_hash.empty() ? RA_BK_US_REV0_HASH : game_hash;
+              if (!offline_store_.append_pending_unlock(
                       user, ach_id, hash, 0, epoch_seconds_now(), err)) {
-                self->ledger_corrupted_ = true;
-                self->last_error_ = err;
+                  ledger_corrupted_ = true;
+                  last_error_ = err;
               }
-              self->refresh_offline_status_cache();
+              refresh_offline_status_cache();
+              }
             }
-          }
 
-          rc_api_server_response_t api_resp{};
-          api_resp.body = http_resp.body.data();
-          api_resp.body_length = http_resp.body.size();
-          api_resp.http_status_code =
-              (http_resp.status_code < 0)
-                  ? RC_API_SERVER_RESPONSE_RETRYABLE_CLIENT_ERROR
-                  : http_resp.status_code;
-          callback(&api_resp, callback_data);
-        });
+            rc_api_server_response_t api_resp{};
+            api_resp.body = http_resp.body.data();
+            api_resp.body_length = http_resp.body.size();
+            api_resp.http_status_code =
+                (http_resp.status_code < 0)
+                    ? RC_API_SERVER_RESPONSE_RETRYABLE_CLIENT_ERROR
+                    : http_resp.status_code;
+            callback(&api_resp, callback_data);
+          });
   }
 
   void RC_CCONV RaEngine::s_event_handler(const rc_client_event_t *event,
                                           rc_client_t *client) {
-    auto *self = static_cast<RaEngine *>(rc_client_get_userdata(client));
-    if (self) {
-      self->on_client_event(event);
-    }
+          auto *self = static_cast<RaEngine *>(rc_client_get_userdata(client));
+          if (self) {
+            self->on_client_event(event);
+          }
   }
 
   void RC_CCONV RaEngine::s_log_message(const char *message,
                                         const rc_client_t *client) {
-    (void)client;
-    if (message) {
-      std::fprintf(stderr, "[BanjoRecompRA] %s\n", message);
-    }
+          (void)client;
+          if (message) {
+            std::fprintf(stderr, "[BanjoRecompRA] %s\n", message);
+          }
   }
 
   rc_clock_t RC_CCONV RaEngine::s_get_time_ms(const rc_client_t *client) {
-    (void)client;
-    using namespace std::chrono;
-    return static_cast<rc_clock_t>(
-        duration_cast<milliseconds>(steady_clock::now().time_since_epoch())
-            .count());
+          (void)client;
+          using namespace std::chrono;
+          return static_cast<rc_clock_t>(
+              duration_cast<milliseconds>(
+                  steady_clock::now().time_since_epoch())
+                  .count());
   }
 
   void RC_CCONV RaEngine::s_login_cb(int result, const char *error_message,
                                      rc_client_t *client, void *userdata) {
-    (void)client;
-    auto *self = static_cast<RaEngine *>(userdata);
-    if (self) {
-      self->on_login_complete(result, error_message);
-    }
+          (void)client;
+          auto *self = static_cast<RaEngine *>(userdata);
+          if (self) {
+            self->on_login_complete(result, error_message);
+          }
   }
 
   void RC_CCONV RaEngine::s_load_game_cb(int result, const char *error_message,
                                          rc_client_t *client, void *userdata) {
-    (void)client;
-    auto *self = static_cast<RaEngine *>(userdata);
-    if (self) {
-      self->on_load_game_complete(result, error_message);
-    }
+          (void)client;
+          auto *self = static_cast<RaEngine *>(userdata);
+          if (self) {
+            self->on_load_game_complete(result, error_message);
+          }
   }
 
-} // namespace ra
+      } // namespace ra

@@ -85,7 +85,7 @@ public:
         out.status_code = -2;
         return out;
       }
-      WinHttpSetTimeouts(session_, 5000, 5000, 15000, 20000);
+      WinHttpSetTimeouts(session_, 10000, 10000, 15000, 20000);
       session_ua_ = wua;
     }
 
@@ -196,7 +196,7 @@ public:
     curl_easy_setopt(curl_, CURLOPT_URL, url.c_str());
     curl_easy_setopt(curl_, CURLOPT_USERAGENT, user_agent.c_str());
     curl_easy_setopt(curl_, CURLOPT_FOLLOWLOCATION, 1L);
-    curl_easy_setopt(curl_, CURLOPT_CONNECTTIMEOUT, 5L);
+    curl_easy_setopt(curl_, CURLOPT_CONNECTTIMEOUT, 10L);
     curl_easy_setopt(curl_, CURLOPT_TIMEOUT, 30L);
     curl_easy_setopt(curl_, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(curl_, CURLOPT_WRITEFUNCTION, curl_write_cb);
@@ -303,12 +303,13 @@ void HttpClient::enqueue(std::string url, std::string post_data,
     if (!running_ || stopping_) {
       return;
     }
-    req_queue_.push_back(PendingRequest{std::move(url), std::move(post_data),
+    req_queue_.push_back(PendingRequest{std::move(url),
+                                        std::move(post_data),
                                         std::move(content_type),
-    std::move(callback), {}
-  });
-}
-req_cv_.notify_one();
+                                        std::move(callback),
+                                        {}});
+  }
+  req_cv_.notify_one();
 }
 
 void HttpClient::enqueue_worker_task(WorkerTask task) {
@@ -384,7 +385,7 @@ void HttpClient::worker_loop() {
 
     std::string ua = get_user_agent();
     HttpResponse resp =
-    session.perform(req.url, req.post_data, req.content_type, ua);
+        session.perform(req.url, req.post_data, req.content_type, ua);
 
     {
       std::lock_guard<std::mutex> lk(done_mutex_);

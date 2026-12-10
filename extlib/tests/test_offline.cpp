@@ -232,6 +232,7 @@ public:
 
   void set_simulate_offline(bool offline) { simulate_offline_ = offline; }
   void set_reject_login(bool reject) { reject_login_ = reject; }
+  void set_fail_next_connections(int count) { fail_next_connections_ = count; }
 
   void set_pre_unlocked(const std::set<uint32_t> &ids) {
     std::lock_guard<std::mutex> lk(mu_);
@@ -247,6 +248,7 @@ public:
   }
 
   int total_requests() const { return total_requests_.load(); }
+  int login_requests() const { return login_requests_.load(); }
   int badge_requests() const { return badge_requests_.load(); }
   int invalid_ua_count() const { return invalid_ua_count_.load(); }
   int hardcore_flag_count() const { return hardcore_flag_count_.load(); }
@@ -259,6 +261,7 @@ public:
   void reset_counters() {
     std::lock_guard<std::mutex> lk(mu_);
     total_requests_ = 0;
+    login_requests_ = 0;
     badge_requests_ = 0;
     invalid_ua_count_ = 0;
     hardcore_flag_count_ = 0;
@@ -292,6 +295,16 @@ private:
         // (<1ms).
         close_sock(client);
         continue;
+      }
+      {
+        int prev = fail_next_connections_.load();
+        while (prev > 0 &&
+               !fail_next_connections_.compare_exchange_weak(prev, prev - 1)) {
+        }
+        if (prev > 0) {
+          close_sock(client);
+          continue;
+        }
       }
       handle_connection(client);
       close_sock(client);
@@ -390,6 +403,7 @@ private:
       u_user = "BanjoTester";
 
     if (r_api == "login2") {
+      login_requests_++;
       if (reject_login_.load()) {
         http_status = 401;
         resp_json = "{\"Success\":false,\"Error\":\"Invalid User/Token "
@@ -504,6 +518,7 @@ private:
   std::atomic<bool> running_{false};
   std::atomic<bool> simulate_offline_{false};
   std::atomic<bool> reject_login_{false};
+  std::atomic<int> fail_next_connections_{0};
   std::thread thread_;
   std::vector<uint8_t> png_bytes_;
 
@@ -514,6 +529,7 @@ private:
   std::vector<RecordedAwardCall> award_calls_;
 
   std::atomic<int> total_requests_{0};
+  std::atomic<int> login_requests_{0};
   std::atomic<int> badge_requests_{0};
   std::atomic<int> invalid_ua_count_{0};
   std::atomic<int> hardcore_flag_count_{0};
@@ -1635,6 +1651,225 @@ void test_e2e_manual_offline_via_exported_abi() {
               "verified.\n");
 }
 
+void test_e2e_transient_boot_glitch_retries_and_stays_online() {
+  std::printf("[TEST 20] Transient boot glitch retries and stays online...\n");
+  auto dir = make_temp_dir("bk_ra_e2e_boot_retry");
+  std::vector<uint8_t> rdram(32u * 1024u * 1024u, 0);
+
+  OfflineMockRaServer server;
+  TEST_CHECK(server.start());
+
+  // Seed offline cache online
+  {
+    ra::RaEngine engine;
+    TEST_CHECK(engine.init(dir, server.base_url(), server.base_url()));
+    engine.set_options(false, false, false, true);
+    engine.login_with_password("BanjoTester", "Pass123");
+    TEST_CHECK(pump_engine_until(engine, rdram.data(), [&] {
+      auto st = engine.get_status();
+      return st.game_loaded == 1 && st.has_offline_cache == 1;
+    }));
+    engine.shutdown();
+  }
+
+  // Drop the very first connection at boot, then succeed on retry
+  server.reset_counters();
+  server.set_fail_next_connections(1);
+  {
+    ra::RaEngine engine;
+    TEST_CHECK(engine.init(dir, server.base_url(), server.base_url()));
+    engine.set_boot_retry_config(2, 20);
+    engine.set_options(false, false, false, true);
+    TEST_CHECK(engine.try_auto_login());
+    TEST_CHECK(pump_engine_until(engine, rdram.data(), [&] {
+      auto st = engine.get_status();
+      return st.logged_in == 1 && st.game_loaded == 1;
+    }));
+    TEST_CHECK(engine.get_status().offline_active == 0);
+
+    run_baseline_frames(engine, rdram);
+    trigger_ach_9001(rdram);
+    TEST_CHECK(pump_engine_until(engine, rdram.data(), [&] {
+      return server.award_calls().size() == 1;
+    }));
+    TEST_CHECK(engine.get_status().pending_sync_count == 0);
+    TEST_CHECK(engine.get_status().offline_active == 0);
+    engine.shutdown();
+  }
+
+  server.stop();
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
+  std::printf("[PASS 20] Transient boot glitch retry verified.\n");
+}
+
+void test_e2e_auto_reconnect_and_sync_after_offline_fallback() {
+  std::printf("[TEST 21] Auto-reconnect & sync after boot offline fallback "
+              "(without manual sync_now)...\n");
+  auto dir = make_temp_dir("bk_ra_e2e_autoreconnect");
+  std::vector<uint8_t> rdram(32u * 1024u * 1024u, 0);
+
+  OfflineMockRaServer server;
+  TEST_CHECK(server.start());
+
+  // Seed offline cache online
+  {
+    ra::RaEngine engine;
+    TEST_CHECK(engine.init(dir, server.base_url(), server.base_url()));
+    engine.set_options(false, false, false, true);
+    engine.login_with_password("BanjoTester", "Pass123");
+    TEST_CHECK(pump_engine_until(engine, rdram.data(), [&] {
+      auto st = engine.get_status();
+      return st.game_loaded == 1 && st.has_offline_cache == 1;
+    }));
+    engine.shutdown();
+  }
+
+  // Boot while offline -> falls back to offline_active_ == 1
+  server.set_simulate_offline(true);
+  {
+    ra::RaEngine engine;
+    TEST_CHECK(engine.init(dir, server.base_url(), server.base_url()));
+    engine.set_boot_retry_config(2, 20);
+    engine.set_auto_reconnect_intervals_ms(80, 200);
+    engine.set_sync_pace_ms(10);
+    engine.set_options(false, false, false, true);
+    TEST_CHECK(engine.try_auto_login());
+    TEST_CHECK(pump_engine_until(engine, rdram.data(), [&] {
+      auto st = engine.get_status();
+      return st.game_loaded == 1 && st.offline_active == 1;
+    }));
+
+    // Pump for ~220ms while still offline -> background probes must be silent
+    drain_events(engine);
+    bool saw_server_error = false;
+    auto start = std::chrono::steady_clock::now();
+    while (std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now() - start)
+               .count() < 220) {
+      engine.tick(rdram.data(), false);
+      for (const auto &e : drain_events(engine)) {
+        if (e.type == RA_EVT_SERVER_ERROR) {
+          saw_server_error = true;
+        }
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    TEST_CHECK(!saw_server_error);
+    TEST_CHECK(engine.get_status().offline_active == 1);
+
+    // Earn 9001 while offline
+    run_baseline_frames(engine, rdram);
+    trigger_ach_9001(rdram);
+    TEST_CHECK(pump_engine_until(engine, rdram.data(), [&] {
+      return engine.get_status().pending_sync_count == 1;
+    }));
+
+    // Restore server WITHOUT calling sync_now() -> auto-reconnects & syncs!
+    server.reset_counters();
+    server.set_simulate_offline(false);
+    bool saw_reconnected = false;
+    bool saw_sync_done = false;
+    TEST_CHECK(pump_engine_until(engine, rdram.data(), [&] {
+      for (const auto &e : drain_events(engine)) {
+        if (e.type == RA_EVT_RECONNECTED)
+          saw_reconnected = true;
+        if (e.type == RA_EVT_SYNC_COMPLETE)
+          saw_sync_done = true;
+      }
+      auto st = engine.get_status();
+      return saw_reconnected && saw_sync_done && st.offline_active == 0 &&
+             st.pending_sync_count == 0;
+    }));
+
+    auto calls = server.award_calls();
+    TEST_CHECK(calls.size() == 1 && calls[0].achievement_id == 9001);
+
+    // Next unlock goes straight online
+    trigger_ach_9004(rdram);
+    TEST_CHECK(pump_engine_until(engine, rdram.data(), [&] {
+      return server.award_calls().size() == 2;
+    }));
+    TEST_CHECK(engine.get_status().pending_sync_count == 0);
+    TEST_CHECK(engine.get_status().offline_active == 0);
+    engine.shutdown();
+  }
+
+  server.stop();
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
+  std::printf("[PASS 21] Auto-reconnect & sync verified.\n");
+}
+
+void test_e2e_auto_reconnect_pauses_on_auth_error() {
+  std::printf("[TEST 22] Auto-reconnect pauses cleanly on 401 auth error...\n");
+  auto dir = make_temp_dir("bk_ra_e2e_autoreconnect_auth");
+  std::vector<uint8_t> rdram(32u * 1024u * 1024u, 0);
+
+  OfflineMockRaServer server;
+  TEST_CHECK(server.start());
+
+  // Seed offline cache online
+  {
+    ra::RaEngine engine;
+    TEST_CHECK(engine.init(dir, server.base_url(), server.base_url()));
+    engine.set_options(false, false, false, true);
+    engine.login_with_password("BanjoTester", "Pass123");
+    TEST_CHECK(pump_engine_until(engine, rdram.data(), [&] {
+      return engine.get_status().game_loaded == 1;
+    }));
+    engine.shutdown();
+  }
+
+  // Boot offline, then restore server with reject_login=true
+  server.set_simulate_offline(true);
+  {
+    ra::RaEngine engine;
+    TEST_CHECK(engine.init(dir, server.base_url(), server.base_url()));
+    engine.set_boot_retry_config(2, 20);
+    engine.set_auto_reconnect_intervals_ms(60, 120);
+    engine.set_options(false, false, false, true);
+    TEST_CHECK(engine.try_auto_login());
+    TEST_CHECK(pump_engine_until(engine, rdram.data(), [&] {
+      return engine.get_status().game_loaded == 1 &&
+             engine.get_status().offline_active == 1;
+    }));
+
+    drain_events(engine);
+    server.reset_counters();
+    server.set_reject_login(true);
+    server.set_simulate_offline(false);
+
+    TEST_CHECK(pump_engine_until(engine, rdram.data(), [&] {
+      return server.login_requests() >= 1;
+    }));
+
+    // Pump another ~250ms; must stop polling after the 401 and emit 0 errors
+    bool saw_server_error = false;
+    auto start = std::chrono::steady_clock::now();
+    while (std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now() - start)
+               .count() < 250) {
+      engine.tick(rdram.data(), false);
+      for (const auto &e : drain_events(engine)) {
+        if (e.type == RA_EVT_SERVER_ERROR) {
+          saw_server_error = true;
+        }
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    TEST_CHECK(server.login_requests() == 1);
+    TEST_CHECK(!saw_server_error);
+    TEST_CHECK(engine.get_status().offline_active == 1);
+    engine.shutdown();
+  }
+
+  server.stop();
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
+  std::printf("[PASS 22] Auto-reconnect pause on auth error verified.\n");
+}
+
 } // namespace
 
 int main() {
@@ -1651,6 +1886,9 @@ int main() {
   test_e2e_offline_badges_rp_challenges_progress();
   test_e2e_multi_user_isolation();
   test_e2e_manual_offline_via_exported_abi();
+  test_e2e_transient_boot_glitch_retries_and_stays_online();
+  test_e2e_auto_reconnect_and_sync_after_offline_fallback();
+  test_e2e_auto_reconnect_pauses_on_auth_error();
 
   std::printf("\nALL OFFLINE RETROACHIEVEMENTS TESTS PASSED!\n");
   return 0;

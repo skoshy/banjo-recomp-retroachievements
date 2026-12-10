@@ -21,6 +21,10 @@ class RaEngine {
 public:
   static constexpr uint32_t kMaxSyncFailuresPerEntry = 5;
   static constexpr uint64_t kDefaultSyncPaceMs = 1500;
+  static constexpr uint64_t kDefaultReconnectInitialMs = 15000;
+  static constexpr uint64_t kDefaultReconnectMaxMs = 60000;
+  static constexpr uint64_t kDefaultBootRetryDelayMs = 250;
+  static constexpr int kDefaultMaxBootAttempts = 2;
 
   RaEngine();
   ~RaEngine();
@@ -39,6 +43,8 @@ public:
   void set_options(bool encore_mode, bool unofficial_enabled,
                    bool debug_logging, bool offline_enabled = true);
   void set_sync_pace_ms(uint64_t pace_ms);
+  void set_auto_reconnect_intervals_ms(uint64_t initial_ms, uint64_t max_ms);
+  void set_boot_retry_config(int max_attempts, uint64_t delay_ms);
 
   // Must be called once per frame on the game thread with the active N64 rdram
   // base pointer.
@@ -100,10 +106,37 @@ private:
   void on_load_game_complete(int result, const char *error_message);
   void on_client_event(const rc_client_event_t *event);
 
+  struct PendingBootRetry {
+    std::string url;
+    std::string post_data;
+    std::string content_type;
+    std::string api_name;
+    std::string req_user;
+    std::string ach_id_str;
+    std::string game_hash;
+    uint64_t gen = 0;
+    rc_client_server_callback_t callback = nullptr;
+    void *callback_data = nullptr;
+    int next_attempt = 1;
+    rc_clock_t due_ms = 0;
+  };
+
   void handle_offline_server_call(const std::string &api_name,
                                   const std::string &params,
                                   rc_client_server_callback_t callback,
                                   void *callback_data);
+  void enqueue_online_server_call(std::string url, std::string post_data,
+                                  std::string content_type,
+                                  std::string api_name,
+                                  std::string req_user,
+                                  std::string ach_id_str,
+                                  std::string game_hash, uint64_t gen,
+                                  rc_client_server_callback_t callback,
+                                  void *callback_data, int attempt);
+  void step_boot_retries();
+  void enter_offline_fallback();
+  void step_auto_reconnect();
+  bool start_reconnect_probe(bool manual);
   void begin_load_banjo_game();
   void begin_sync_queue();
   void step_sync_queue();
@@ -149,6 +182,9 @@ private:
   bool offline_active_ = false;
   bool auto_login_attempt_ = false;
   bool has_offline_cache_ = false;
+  bool manual_offline_session_ = false;
+  bool auto_reconnect_paused_auth_ = false;
+  bool probe_is_manual_ = false;
 
   bool syncing_ = false;
   bool sync_request_in_flight_ = false;
@@ -159,8 +195,16 @@ private:
   uint32_t sync_synced_count_ = 0;
   uint32_t sync_failed_count_ = 0;
   uint32_t sync_consecutive_net_errors_ = 0;
+  uint32_t reconnect_backoff_count_ = 0;
   uint64_t sync_pace_ms_ = kDefaultSyncPaceMs;
+  uint64_t reconnect_initial_ms_ = kDefaultReconnectInitialMs;
+  uint64_t reconnect_max_ms_ = kDefaultReconnectMaxMs;
+  uint64_t boot_retry_delay_ms_ = kDefaultBootRetryDelayMs;
+  int max_boot_attempts_ = kDefaultMaxBootAttempts;
   rc_clock_t next_sync_time_ms_ = 0;
+  rc_clock_t next_reconnect_probe_ms_ = 0;
+  rc_clock_t last_reconnect_probe_ms_ = 0;
+  std::vector<PendingBootRetry> pending_boot_retries_;
 
   uint64_t session_gen_ = 0;
   std::string active_username_;

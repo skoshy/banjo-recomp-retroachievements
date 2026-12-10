@@ -419,6 +419,7 @@ void ra_hud_handle_event(const RaUiEvent *evt) {
     break;
 
   case RA_EVT_GAME_LOADED:
+    s_offline_active = 0;
     if (!s_cfg.show_game_load_banner) {
       break;
     }
@@ -482,6 +483,9 @@ void ra_hud_handle_event(const RaUiEvent *evt) {
   case RA_EVT_RECONNECTED:
   case RA_EVT_SERVER_ERROR:
   case RA_EVT_LOGIN_FAIL:
+    if (evt->type == RA_EVT_RECONNECTED) {
+      s_offline_active = 0;
+    }
     ra_memzero(&t, sizeof(t));
     t.event_type = evt->type;
     ra_strcpy_cap(t.tag, sizeof(t.tag), "RETROACHIEVEMENTS");
