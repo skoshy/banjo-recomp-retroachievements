@@ -189,6 +189,8 @@ if (RA_BUILD_TESTS)
     )
     if (MSVC)
         target_compile_definitions(ra_textures_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+        target_compile_options(ra_textures_tests PRIVATE
+            "/FI${CMAKE_CURRENT_SOURCE_DIR}/tests/host_stubs/modding.h")
     else()
         target_compile_options(ra_textures_tests PRIVATE
             -Wall -Wextra -Wno-unused-parameter
