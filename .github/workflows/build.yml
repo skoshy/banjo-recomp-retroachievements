@@ -37,13 +37,16 @@ jobs:
           chmod +x RecompModTool
           ./RecompModTool mod.toml build
 
+      - name: Stage Linux artifact
+        run: |
+          mkdir -p dist_linux
+          cp build/bk_retroachievements.nrm extlib/build/bk_retroachievements_extlib.so dist_linux/
+
       - name: Upload Linux artifact
         uses: actions/upload-artifact@v4
         with:
           name: bk-retroachievements-linux-x64
-          path: |
-            build/bk_retroachievements.nrm
-            extlib/build/bk_retroachievements_extlib.so
+          path: dist_linux/
 
   build-extlib-macos:
     runs-on: macos-latest
