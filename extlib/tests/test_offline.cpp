@@ -314,7 +314,7 @@ private:
             ua = head.substr(ua_pos + 11, line_end == std::string::npos ? std::string::npos : (line_end - (ua_pos + 11)));
             while (!ua.empty() && ua.front() == ' ') ua.erase(ua.begin());
         }
-        if (ua.rfind("BanjoRecompRA/1.0.0 (", 0) != 0 || ua.find("rcheevos/") == std::string::npos) {
+        if (ua.rfind("BanjoRecompRA/" RA_MOD_VERSION_STR " (", 0) != 0 || ua.find("rcheevos/") == std::string::npos) {
             invalid_ua_count_++;
         }
 

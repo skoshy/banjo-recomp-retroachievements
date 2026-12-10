@@ -1,6 +1,6 @@
 [manifest]
 id = "banjo_recomp_retroachievements"
-version = "1.0.0"
+version = "0.1.0"
 display_name = "RetroAchievements (Casual Mode)"
 description = """
 Full RetroAchievements integration for Banjo-Kazooie: Recompiled (Game ID 10210) in Casual Mode.

@@ -199,7 +199,7 @@ HttpResponse HttpClient::perform_sync(const std::string &url,
   }
 
   HINTERNET hSession =
-      WinHttpOpen(wua.empty() ? L"BanjoRecompRA/1.0.0" : wua.c_str(),
+      WinHttpOpen(wua.empty() ? L"BanjoRecompRA/0.1.0" : wua.c_str(),
                   WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
                   WINHTTP_NO_PROXY_BYPASS, 0);
   if (!hSession) {

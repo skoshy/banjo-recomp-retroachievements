@@ -296,7 +296,7 @@ private:
         ua.erase(ua.begin());
       }
     }
-    if (ua.rfind("BanjoRecompRA/1.0.0 (", 0) != 0 ||
+    if (ua.rfind("BanjoRecompRA/" RA_MOD_VERSION_STR " (", 0) != 0 ||
         ua.find("rcheevos/") == std::string::npos) {
       invalid_ua_count_++;
     }
