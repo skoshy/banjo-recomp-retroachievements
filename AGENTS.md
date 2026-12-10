@@ -15,3 +15,7 @@ When creating a release for this repository:
    - After pushing the `vX.Y.Z` tag, create the GitHub release with those notes using:
      `gh release create vX.Y.Z --title "Banjo-Kazooie: Recompiled — RetroAchievements vX.Y.Z" --notes "..."`
    - `.github/workflows/build.yml` will automatically attach the platform `.zip` bundles and `SHA256SUMS.txt` to the existing release without overwriting the notes.
+
+## Code Formatting
+
+- Before committing changes to C/C++ files (`.c`, `.h`, `.cpp`, `.hpp`), run `clang-format -i` on the modified files so they match the repository's `.editorconfig` and IDE Format on Save settings.

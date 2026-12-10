@@ -401,8 +401,8 @@ ra_i32 ra_ext_get_achievement_count(ra_i32 filter) {
 ra_i32 ra_ext_get_achievement(ra_i32 filter, ra_i32 index,
                               RaAchievementEntry *out_entry) {
   static const RaAchievementEntry kMock[3] = {
-      {101, 10, 3, RA_CAT_CORE, RA_TYPE_MISSABLE, 0, 500, 0, 0, "Missable Jiggy",
-       "Get it early", "", "b101", "b101_l"},
+      {101, 10, 3, RA_CAT_CORE, RA_TYPE_MISSABLE, 0, 500, 0, 0,
+       "Missable Jiggy", "Get it early", "", "b101", "b101_l"},
       {102, 25, 3, RA_CAT_CORE, RA_TYPE_PROGRESSION, 1, 2500, 0, 0,
        "Story Clear", "Beat Grunty", "", "b102", "b102_l"},
       {103, 5, 3, RA_CAT_CORE, RA_TYPE_STANDARD, 0, 1200, 0, 0, "Honeycomb",
@@ -570,7 +570,8 @@ int main(void) {
   TEST_CHECK(g_login_calls == 1);
   printf("[PASS] simultaneous_click_and_enter_signs_in_once\n");
 
-  /* 7. Filter switch only updates cards/pager without full header/summary rebuild. */
+  /* 7. Filter switch only updates cards/pager without full header/summary
+   * rebuild. */
   g_mock_ach_enabled = 1;
   g_tex_ready_budget = -1;
   memset(&st, 0, sizeof(st));
@@ -608,7 +609,8 @@ int main(void) {
   printf("[PASS] idle_achievements_tab_skips_per_frame_context_lock\n");
 
   /* 9. Deferred badge upgrades do not rebind placeholder while pending. */
-  g_tex_ready_budget = 1; /* 1 badge ready on frame 1, 2nd deferred to frame 2 */
+  g_tex_ready_budget =
+      1; /* 1 badge ready on frame 1, 2nd deferred to frame 2 */
   g_total_set_img_tex_calls = 0;
   g_filter_radio_val = RA_FILTER_LOCKED; /* 2 locked items: 101 and 103 */
   send_click(g_filter_radio);
