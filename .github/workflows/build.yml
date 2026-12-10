@@ -11,7 +11,7 @@ jobs:
   build-extlib-linux:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           submodules: recursive
 
@@ -43,7 +43,7 @@ jobs:
           cp build/bk_retroachievements.nrm extlib/build/bk_retroachievements_extlib.so dist_linux/
 
       - name: Upload Linux artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: bk-retroachievements-linux-x64
           path: dist_linux/
@@ -51,7 +51,7 @@ jobs:
   build-extlib-macos:
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           submodules: recursive
 
@@ -64,7 +64,7 @@ jobs:
         run: ctest --test-dir extlib/build --output-on-failure --timeout 60
 
       - name: Upload macOS artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: bk-retroachievements-macos-universal
           path: extlib/build/bk_retroachievements_extlib.dylib
@@ -72,7 +72,7 @@ jobs:
   build-extlib-windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           submodules: recursive
 
@@ -85,7 +85,7 @@ jobs:
         run: ctest --test-dir extlib/build -C Release --output-on-failure --timeout 60
 
       - name: Upload Windows artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: bk-retroachievements-windows-x64
           path: extlib/build/Release/bk_retroachievements_extlib.dll
@@ -96,9 +96,9 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: dist
 
@@ -144,7 +144,7 @@ jobs:
           ls -lh release_assets/
 
       - name: Upload release bundle artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: BanjoRecomp-RetroAchievements-release-assets
           path: release_assets/*
