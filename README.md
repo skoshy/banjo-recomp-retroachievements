@@ -126,3 +126,11 @@ RecompModTool mod.toml build
 - [**Banjo-Kazooie Decompilation**](https://gitlab.com/banjo.decomp/banjo-kazooie)
 - [**RetroAchievements / rcheevos**](https://github.com/RetroAchievements/rcheevos)
 - [**stb_image**](https://github.com/nothings/stb)
+
+---
+
+## License
+
+This project is licensed under the **GNU General Public License v3.0 (GPL-3.0)** — see [`LICENSE`](LICENSE) for the full license text.
+
+Third-party dependency licenses and copyright notices are documented in [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md).
