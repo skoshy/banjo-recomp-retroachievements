@@ -50,6 +50,7 @@ add_library(bk_retroachievements_extlib SHARED
     src/token_store.cpp
     src/offline_store.cpp
     src/badge_cache.cpp
+    src/keyboard_input.cpp
     src/ra_engine.cpp
     src/exports.cpp
 )
@@ -145,4 +146,35 @@ if (RA_BUILD_TESTS)
         RA_TEST_EXTLIB_PATH="$<TARGET_FILE:bk_retroachievements_extlib>"
     )
     add_test(NAME ra_offline_tests COMMAND ra_offline_tests)
+
+    add_executable(ra_keyboard_tests
+        tests/test_keyboard.cpp
+        src/keyboard_input.cpp
+    )
+    target_include_directories(ra_keyboard_tests PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    )
+    if (NOT WIN32)
+        target_link_libraries(ra_keyboard_tests PRIVATE Threads::Threads)
+        if (NOT APPLE)
+            target_link_libraries(ra_keyboard_tests PRIVATE dl)
+        endif()
+    endif()
+    add_test(NAME ra_keyboard_tests COMMAND ra_keyboard_tests)
+
+    add_executable(ra_overlay_tests
+        tests/test_overlay_login.c
+        "${REPO_ROOT}/src/ra_overlay.c"
+    )
+    target_include_directories(ra_overlay_tests PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/host_stubs"
+        "${REPO_ROOT}/include"
+        "${REPO_ROOT}/src"
+    )
+    if (MSVC)
+        target_compile_definitions(ra_overlay_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_compile_options(ra_overlay_tests PRIVATE -Wall -Wextra -Wno-unused-parameter)
+    endif()
+    add_test(NAME ra_overlay_tests COMMAND ra_overlay_tests)
 endif()

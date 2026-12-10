@@ -14,9 +14,9 @@ This mod strictly follows the RetroAchievements policy for recompilations and de
 2. **Official Set As-Is**: Loads the official RetroAchievements set for *Banjo-Kazooie* (Game ID `10210`) using the USA Rev 0 hash (`b29599651a13f681c9923d69354bf4a3`), matching Banjo: Recompiled's required USA 1.0 ROM.
 3. **Clear, Identifiable `User-Agent`**: Every network request sends an identifiable User-Agent header in the format:
    ```
-   BanjoRecompRA/0.2.0 (<OS> <Version>) rcheevos/<version>
+   BanjoRecompRA/0.2.1 (<OS> <Version>) rcheevos/<version>
    ```
-   For example: `BanjoRecompRA/0.2.0 (Windows 11) rcheevos/12.5.0`, `BanjoRecompRA/0.2.0 (macOS 15.3) rcheevos/12.5.0`, or `BanjoRecompRA/0.2.0 (Linux) rcheevos/12.5.0`.
+   For example: `BanjoRecompRA/0.2.1 (Windows 11) rcheevos/12.5.0`, `BanjoRecompRA/0.2.1 (macOS 15.3) rcheevos/12.5.0`, or `BanjoRecompRA/0.2.1 (Linux) rcheevos/12.5.0`.
 
 ---
 

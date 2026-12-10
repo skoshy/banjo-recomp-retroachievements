@@ -36,5 +36,6 @@ RECOMP_IMPORT(".", ra_i32 ra_ext_get_challenge(ra_i32 index,
 RECOMP_IMPORT(".", ra_i32 ra_ext_get_progress(RaProgressInfo *out_progress));
 RECOMP_IMPORT(".", ra_i32 ra_ext_fetch_badge_rgba32(const char *badge_key,
                                                     void *dst_rgba32));
+RECOMP_IMPORT(".", ra_i32 ra_ext_consume_enter_press(ra_i32 armed));
 
 #endif /* __RA_BRIDGE_H__ */

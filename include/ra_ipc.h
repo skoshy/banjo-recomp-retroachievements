@@ -30,7 +30,7 @@ typedef uint32_t ra_u32;
 extern "C" {
 #endif
 
-#define RA_MOD_VERSION_STR "0.2.0"
+#define RA_MOD_VERSION_STR "0.2.1"
 #define RA_BK_GAME_ID 10210
 #define RA_BK_US_REV0_HASH "b29599651a13f681c9923d69354bf4a3"
 

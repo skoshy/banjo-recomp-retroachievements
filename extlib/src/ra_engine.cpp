@@ -1078,7 +1078,6 @@ void RaEngine::queue_all_badges_for_offline_cache() {
       for (int v = 0; v < 2; ++v) {
         bool locked = (v == 1);
         std::string key = make_ach_badge_key(ach, locked);
-        if (key.empty() || badge_cache_.is_cached_on_disk(key)) {
           if (key.empty()) {
             continue;
           }
@@ -1116,10 +1115,6 @@ void RaEngine::queue_all_badges_for_offline_cache() {
         (now - last_bg_badge_ms_) < kBgBadgeIntervalMs) {
       return;
     }
-    auto item = std::move(bg_badge_queue_.front());
-    bg_badge_queue_.pop_front();
-    last_bg_badge_ms_ = now;
-    badge_cache_.request_badge(item.first, item.second);
     for (int checked = 0; checked < 4 && !bg_badge_queue_.empty(); ++checked) {
       auto item = std::move(bg_badge_queue_.front());
       bg_badge_queue_.pop_front();
@@ -1198,8 +1193,6 @@ void RaEngine::queue_all_badges_for_offline_cache() {
 
     if (result == RC_OK && rc_client_is_game_loaded(client_)) {
       const rc_client_game_t *game = rc_client_get_game_info(client_);
-      rc_client_user_game_summary_t summary{};
-      rc_client_get_user_game_summary(client_, &summary);
       rc_client_get_user_game_summary(client_, &cached_summary_);
       summary_dirty_ = false;
       const rc_client_user_game_summary_t &summary = cached_summary_;
@@ -1208,7 +1201,6 @@ void RaEngine::queue_all_badges_for_offline_cache() {
 
       // Prefetch first page of achievement badges right away so the overlay
       // opens snappy.
-      auto first_page = build_filtered_list(RA_FILTER_ALL);
       const auto &first_page = ensure_filtered_list(RA_FILTER_ALL);
       size_t prefetch_limit = std::min<size_t>(first_page.size(), 16);
       for (size_t i = 0; i < prefetch_limit; ++i) {
@@ -1285,8 +1277,6 @@ void RaEngine::queue_all_badges_for_offline_cache() {
       invalidate_filtered_cache();
       summary_dirty_ = true;
 
-      rc_client_user_game_summary_t summary{};
-      rc_client_get_user_game_summary(client_, &summary);
       rc_client_get_user_game_summary(client_, &cached_summary_);
       summary_dirty_ = false;
       const rc_client_user_game_summary_t &summary = cached_summary_;
@@ -1608,14 +1598,6 @@ void RaEngine::queue_all_badges_for_offline_cache() {
         copy_cstr(snap.game_badge_key, sizeof(snap.game_badge_key),
                   gkey.c_str());
       }
-      rc_client_user_game_summary_t summary{};
-      rc_client_get_user_game_summary(client_, &summary);
-      snap.num_core = summary.num_core_achievements;
-      snap.num_unlocked = summary.num_unlocked_achievements;
-      snap.points_core = summary.points_core;
-      snap.points_unlocked = summary.points_unlocked;
-      snap.is_beaten = (summary.beaten_time != 0) ? 1 : 0;
-      snap.is_completed = (summary.completed_time != 0) ? 1 : 0;
       if (summary_dirty_) {
         rc_client_get_user_game_summary(client_, &cached_summary_);
         summary_dirty_ = false;
@@ -1744,7 +1726,6 @@ void RaEngine::queue_all_badges_for_offline_cache() {
   }
 
   int32_t RaEngine::get_filtered_achievement_count(int32_t filter) {
-    return static_cast<int32_t>(build_filtered_list(filter).size());
     return static_cast<int32_t>(ensure_filtered_list(filter).size());
   }
 
@@ -1753,7 +1734,6 @@ void RaEngine::queue_all_badges_for_offline_cache() {
     if (index < 0) {
       return false;
     }
-    auto entries = build_filtered_list(filter);
     const auto &entries = ensure_filtered_list(filter);
     if (static_cast<size_t>(index) >= entries.size()) {
       return false;

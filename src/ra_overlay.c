@@ -62,6 +62,9 @@ static RecompuiResource s_input_user = RECOMPUI_NULL_RESOURCE;
 static RecompuiResource s_input_pass = RECOMPUI_NULL_RESOURCE;
 static RecompuiResource s_login_status = RECOMPUI_NULL_RESOURCE;
 static RecompuiResource s_btn_play_offline = RECOMPUI_NULL_RESOURCE;
+static volatile s32 s_user_focused = 0;
+static volatile s32 s_pass_focused = 0;
+static s32 s_enter_armed = 0;
 
 /* Achievements panel */
 static RecompuiResource s_ach_panel = RECOMPUI_NULL_RESOURCE;
@@ -129,6 +132,21 @@ static void on_filter_event(RecompuiResource resource,
     if (new_val != s_filter) {
       s_filter = new_val;
       s_pending_action = RA_ACT_FILTER_CHANGED;
+    }
+  }
+}
+
+static void on_login_input_focus(RecompuiResource resource,
+                                 const RecompuiEventData *event,
+                                 void *userdata) {
+  (void)resource;
+  if (event->type == UI_EVENT_FOCUS) {
+    s32 is_pass = (s32)(unsigned long)userdata;
+    s32 active = event->data.focus.active ? 1 : 0;
+    if (is_pass) {
+      s_pass_focused = active;
+    } else {
+      s_user_focused = active;
     }
   }
 }
@@ -303,6 +321,7 @@ void ra_overlay_init(void) {
   recompui_set_color(lbl_u, &COL_TEXT_WHITE);
   s_input_user = recompui_create_textinput(s_ctx, login_box);
   recompui_set_width(s_input_user, 420.0f, UNIT_DP);
+  recompui_register_callback(s_input_user, on_login_input_focus, (void *)0UL);
   if (ra_ext_get_saved_username(saved_user, sizeof(saved_user))) {
     recompui_set_input_text(s_input_user, saved_user);
   }
@@ -311,6 +330,7 @@ void ra_overlay_init(void) {
   recompui_set_color(lbl_p, &COL_TEXT_WHITE);
   s_input_pass = recompui_create_passwordinput(s_ctx, login_box);
   recompui_set_width(s_input_pass, 420.0f, UNIT_DP);
+  recompui_register_callback(s_input_pass, on_login_input_focus, (void *)1UL);
 
   login_btns = make_row_box(login_box, 12.0f, ALIGN_ITEMS_CENTER);
   btn_signin = recompui_create_button(
@@ -516,6 +536,12 @@ void ra_overlay_open(void) {
   if (!s_is_open && s_ctx != RECOMPUI_NULL_CONTEXT) {
     s_is_open = 1;
     s_dirty = 1;
+    s_user_focused = 0;
+    s_pass_focused = 0;
+    if (s_enter_armed) {
+      s_enter_armed = 0;
+      ra_ext_consume_enter_press(0);
+    }
     recompui_show_context(s_ctx);
   }
 }
@@ -523,6 +549,12 @@ void ra_overlay_open(void) {
 void ra_overlay_close(void) {
   if (s_is_open && s_ctx != RECOMPUI_NULL_CONTEXT) {
     s_is_open = 0;
+    s_user_focused = 0;
+    s_pass_focused = 0;
+    if (s_enter_armed) {
+      s_enter_armed = 0;
+      ra_ext_consume_enter_press(0);
+    }
     recompui_hide_context(s_ctx);
   }
 }
@@ -914,6 +946,22 @@ void ra_overlay_tick(const RaStatusSnapshot *status) {
   /* Handle pending UI button actions outside callback context */
   action = s_pending_action;
   s_pending_action = RA_ACT_NONE;
+
+  {
+    s32 login_visible =
+        (s_is_open && !status->logged_in && !status->logging_in);
+    if (login_visible) {
+      s32 enter_pressed = ra_ext_consume_enter_press(1);
+      s_enter_armed = 1;
+      if (action == RA_ACT_NONE && enter_pressed &&
+          (s_user_focused || s_pass_focused)) {
+        action = RA_ACT_SIGN_IN;
+      }
+    } else if (s_enter_armed) {
+      s_enter_armed = 0;
+      ra_ext_consume_enter_press(0);
+    }
+  }
 
   if (action == RA_ACT_CLOSE) {
     ra_overlay_close();

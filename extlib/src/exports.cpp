@@ -1,3 +1,4 @@
+#include "keyboard_input.hpp"
 #include "ra_engine.hpp"
 #include "ra_ipc.h"
 #include "recomp_abi.hpp"
@@ -238,6 +239,7 @@ RA_EXT_EXPORT void ra_ext_init(uint8_t *rdram, recomp_context *ctx) {
 RA_EXT_EXPORT void ra_ext_shutdown(uint8_t *rdram, recomp_context *ctx) {
   (void)rdram;
   (void)ctx;
+  ra::shutdown_keyboard_input();
   std::lock_guard<std::mutex> lk(g_engine_mutex);
   if (g_engine) {
     g_engine->shutdown();
@@ -451,6 +453,13 @@ RA_EXT_EXPORT void ra_ext_clear_offline_ledger(uint8_t *rdram,
   (void)ctx;
   std::lock_guard<std::mutex> lk(g_engine_mutex);
   engine_instance().clear_offline_ledger();
+}
+
+RA_EXT_EXPORT void ra_ext_consume_enter_press(uint8_t *rdram,
+                                              recomp_context *ctx) {
+  int32_t armed = ra::abi::arg_s32<0>(rdram, ctx);
+  bool pressed = ra::consume_enter_press(armed != 0);
+  ra::abi::ret_s32(ctx, pressed ? 1 : 0);
 }
 
 } // extern "C"

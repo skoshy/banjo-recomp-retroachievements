@@ -446,7 +446,8 @@ void test_abi_and_dlopen() {
                                     "ra_ext_fetch_badge_rgba32",
                                     "ra_ext_sync_now",
                                     "ra_ext_start_offline_session",
-                                    "ra_ext_clear_offline_ledger"};
+                                    "ra_ext_clear_offline_ledger",
+                                    "ra_ext_consume_enter_press"};
 
 #if defined(_WIN32)
   HMODULE mod = LoadLibraryA(lib_path.c_str());
@@ -550,6 +551,7 @@ void test_end_to_end_via_recomp_abi() {
   auto fn_get_challenge = sym("ra_ext_get_challenge");
   auto fn_get_progress = sym("ra_ext_get_progress");
   auto fn_fetch_badge = sym("ra_ext_fetch_badge_rgba32");
+  auto fn_consume_enter = sym("ra_ext_consume_enter_press");
 
   std::vector<uint8_t> rdram(32u * 1024u * 1024u, 0);
   // MIPS virtual scratch regions
@@ -586,6 +588,14 @@ void test_end_to_end_via_recomp_abi() {
   ctx.r6 = 0; // debug
   ctx.r7 = 1; // offline_enabled
   fn_set_options(rdram.data(), &ctx);
+
+  // Headless keyboard helper must safely return 0 when armed or disarmed.
+  ctx.r4 = 0;
+  fn_consume_enter(rdram.data(), &ctx);
+  TEST_CHECK(static_cast<int32_t>(ctx.r2) == 0);
+  ctx.r4 = 1;
+  fn_consume_enter(rdram.data(), &ctx);
+  TEST_CHECK(static_cast<int32_t>(ctx.r2) == 0);
 
   // Login with password -> verifies token saved and password NOT saved on disk
   write_test_mips_str(rdram.data(), V_USER, "BanjoTester");
