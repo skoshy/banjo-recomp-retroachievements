@@ -34,6 +34,7 @@ static void set_env_var(const char* k, const char* v) { _putenv_s(k, v); }
 #include <arpa/inet.h>
 #include <dlfcn.h>
 #include <netinet/in.h>
+#include <sys/select.h>
 #include <sys/socket.h>
 #include <unistd.h>
 using sock_t = int;
@@ -195,11 +196,19 @@ public:
     void stop() {
         running_ = false;
         if (listen_sock_ != INVALID_SOCK) {
+#if defined(_WIN32)
             close_sock(listen_sock_);
             listen_sock_ = INVALID_SOCK;
+#else
+            ::shutdown(listen_sock_, SHUT_RDWR);
+#endif
         }
         if (thread_.joinable()) {
             thread_.join();
+        }
+        if (listen_sock_ != INVALID_SOCK) {
+            close_sock(listen_sock_);
+            listen_sock_ = INVALID_SOCK;
         }
     }
 
@@ -243,6 +252,17 @@ public:
 private:
     void serve_loop() {
         while (running_) {
+            fd_set rfds;
+            FD_ZERO(&rfds);
+            FD_SET(listen_sock_, &rfds);
+            timeval tv{0, 50000};
+#if defined(_WIN32)
+            int sel = ::select(0, &rfds, nullptr, nullptr, &tv);
+#else
+            int sel = ::select(listen_sock_ + 1, &rfds, nullptr, nullptr, &tv);
+#endif
+            if (!running_) break;
+            if (sel <= 0) continue;
             sockaddr_in cli{};
             socklen_t clilen = sizeof(cli);
             sock_t client = ::accept(listen_sock_, reinterpret_cast<sockaddr*>(&cli), &clilen);

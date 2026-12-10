@@ -26,7 +26,7 @@ jobs:
           cmake --build extlib/build -j
 
       - name: Run extlib tests
-        run: ctest --test-dir extlib/build --output-on-failure
+        run: ctest --test-dir extlib/build --output-on-failure --timeout 60
 
       - name: Build MIPS mod ELF
         run: make
@@ -58,7 +58,7 @@ jobs:
           cmake --build extlib/build -j
 
       - name: Run extlib tests
-        run: ctest --test-dir extlib/build --output-on-failure
+        run: ctest --test-dir extlib/build --output-on-failure --timeout 60
 
       - name: Upload macOS artifact
         uses: actions/upload-artifact@v4
@@ -79,7 +79,7 @@ jobs:
           cmake --build extlib/build --config Release -j
 
       - name: Run extlib tests
-        run: ctest --test-dir extlib/build -C Release --output-on-failure
+        run: ctest --test-dir extlib/build -C Release --output-on-failure --timeout 60
 
       - name: Upload Windows artifact
         uses: actions/upload-artifact@v4
