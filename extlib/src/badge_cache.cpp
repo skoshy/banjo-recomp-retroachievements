@@ -189,6 +189,20 @@ void BadgeCache::request_badge(const std::string& badge_key, const std::string& 
     });
 }
 
+bool BadgeCache::is_cached_on_disk(const std::string& badge_key) const {
+    if (badge_key.empty()) {
+        return false;
+    }
+    std::string skey = sanitize_key(badge_key);
+    std::lock_guard<std::mutex> lk(mutex_);
+    if (cache_dir_.empty() || skey.empty()) {
+        return false;
+    }
+    auto path = cache_dir_ / (skey + ".img");
+    std::error_code ec;
+    return std::filesystem::exists(path, ec) && std::filesystem::file_size(path, ec) > 0 && !ec;
+}
+
 RaBadgeFetchResult BadgeCache::try_copy_rgba32(const std::string& badge_key, uint8_t* dst_rgba32) {
     if (badge_key.empty() || !dst_rgba32) {
         return RA_BADGE_FETCH_FAILED;

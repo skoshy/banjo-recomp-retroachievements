@@ -48,6 +48,7 @@ add_library(bk_retroachievements_extlib SHARED
     src/platform_info.cpp
     src/http_client.cpp
     src/token_store.cpp
+    src/offline_store.cpp
     src/badge_cache.cpp
     src/ra_engine.cpp
     src/exports.cpp
@@ -92,6 +93,7 @@ if (RA_BUILD_TESTS)
         src/ra_engine.cpp
         src/badge_cache.cpp
         src/token_store.cpp
+        src/offline_store.cpp
         src/http_client.cpp
         src/platform_info.cpp
     )
@@ -114,4 +116,33 @@ if (RA_BUILD_TESTS)
         RA_TEST_EXTLIB_PATH="$<TARGET_FILE:bk_retroachievements_extlib>"
     )
     add_test(NAME ra_extlib_tests COMMAND ra_extlib_tests)
+
+    add_executable(ra_offline_tests
+        tests/test_offline.cpp
+        src/offline_store.cpp
+        src/ra_engine.cpp
+        src/badge_cache.cpp
+        src/token_store.cpp
+        src/http_client.cpp
+        src/platform_info.cpp
+    )
+    target_include_directories(ra_offline_tests PRIVATE
+        "${REPO_ROOT}/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src"
+        "${REPO_ROOT}/thirdparty/stb"
+    )
+    target_link_libraries(ra_offline_tests PRIVATE rcheevos)
+    if (WIN32)
+        target_link_libraries(ra_offline_tests PRIVATE winhttp ws2_32)
+    else()
+        target_link_libraries(ra_offline_tests PRIVATE CURL::libcurl Threads::Threads)
+        if (NOT APPLE)
+            target_link_libraries(ra_offline_tests PRIVATE dl)
+        endif()
+    endif()
+    add_dependencies(ra_offline_tests bk_retroachievements_extlib)
+    target_compile_definitions(ra_offline_tests PRIVATE
+        RA_TEST_EXTLIB_PATH="$<TARGET_FILE:bk_retroachievements_extlib>"
+    )
+    add_test(NAME ra_offline_tests COMMAND ra_offline_tests)
 endif()

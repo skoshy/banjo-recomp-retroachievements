@@ -36,6 +36,9 @@ public:
                  std::string content_type,
                  HttpCallback callback);
 
+    // Delivers a locally synthesized/cached response asynchronously during drain_completions().
+    void enqueue_local(HttpResponse response, HttpCallback callback);
+
     // Executes completed HTTP callbacks on the caller (game) thread.
     void drain_completions();
 

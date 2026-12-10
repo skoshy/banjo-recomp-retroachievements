@@ -23,6 +23,7 @@ This mod strictly follows the RetroAchievements policy for recompilations and de
 - **Real-Time Achievement Evaluation**: Powered by official [`rcheevos`](https://github.com/RetroAchievements/rcheevos) (`v12.5.0`), reading Banjo: Recompiled's N64 RDRAM directly in lockstep with game frames.
 - **Toast Notification System**: Queued achievement unlock popups, game load summary banner, completion banners, and disconnect/reconnect notices with smooth fade animations, configurable corner placement, and configurable duration.
 - **Official Achievement Badges**: Asynchronous badge downloader and disk cache (`<mod_folder>/retroachievements/badges/`) using `stb_image`, resizing and uploading 64×64 RGBA32 icons to RecompUI.
+- **Offline Casual Mode & Paced Sync**: Once you sign in online at least once, the official achievement set, your unlock progress, and achievement badges are cached per-user in `<mod_folder>/retroachievements/offline/`. Playing offline queues Casual Mode unlocks (`h=0`) into a SHA-256 hash-chained local ledger (`pending_ledger.json`) and automatically syncs them serially (paced at 1 request per 1.5s, deduplicating against server state) when you reconnect or click **Reconnect & Sync**.
 - **Challenge & Progress Indicators**: Live badge strip for active timed/no-hit challenge achievements plus a real-time progress tracker bar for measured achievements.
 - **Live Rich Presence**: Optional on-screen Rich Presence HUD bar and live status display inside the overlay.
 - **Interactive In-Game Overlay**:
@@ -71,6 +72,7 @@ All options can be customized live in Banjo: Recompiled's **Mod Config** menu:
 | **Unlock Sound** | `Jiggy Fanfare` | Sound cue on unlock (`Jiggy Fanfare`, `Note Chime`, `Jinjo Chime`, `Silent`). |
 | **Encore Mode** | `Disabled` | Re-evaluate already-unlocked achievements locally each session. |
 | **Show Unofficial** | `Disabled` | Include unofficial achievements in evaluation and the browser. |
+| **Offline Mode & Sync** | `Enabled` | Cache set #10210 locally for offline Casual Mode play and paced sync on reconnect. |
 | **Verbose Logging** | `Disabled` | Enable detailed `rcheevos` diagnostic logs on stderr. |
 
 ---

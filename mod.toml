@@ -14,7 +14,7 @@ Features:
 
 Per RetroAchievements recompilation guidelines, hardcore unlocks are strictly disabled."""
 short_description = "RetroAchievements Casual Mode integration for Banjo-Kazooie (Set #10210)."
-authors = [ "BanjoRecompRA Contributors" ]
+authors = ["BanjoRecompRA Contributors"]
 game_id = "bk"
 minimum_recomp_version = "0.0.1"
 
@@ -39,7 +39,10 @@ native_libraries = [
         "ra_ext_get_achievement",
         "ra_ext_get_challenge",
         "ra_ext_get_progress",
-        "ra_ext_fetch_badge_rgba32"
+        "ra_ext_fetch_badge_rgba32",
+        "ra_ext_sync_now",
+        "ra_ext_start_offline_session",
+        "ra_ext_clear_offline_ledger"
     ] }
 ]
 
@@ -47,7 +50,7 @@ native_libraries = [
 elf_path = "build/mod.elf"
 mod_filename = "bk_retroachievements"
 func_reference_syms_file = "BanjoRecompSyms/bk.us.rev0.syms.toml"
-data_reference_syms_files = [ "BanjoRecompSyms/bk.us.rev0.datasyms.toml" ]
+data_reference_syms_files = ["BanjoRecompSyms/bk.us.rev0.datasyms.toml"]
 additional_files = []
 
 [[manifest.config_options]]
@@ -55,7 +58,7 @@ id = "auto_login"
 name = "Auto Sign-In"
 description = "Automatically sign in on startup using your saved RetroAchievements session token."
 type = "Enum"
-options = [ "Enabled", "Disabled" ]
+options = ["Enabled", "Disabled"]
 default = "Enabled"
 
 [[manifest.config_options]]
@@ -63,7 +66,7 @@ id = "startup_login_prompt"
 name = "Startup Login Prompt"
 description = "How to prompt you to sign in when the game starts and you are not logged in."
 type = "Enum"
-options = [ "Open Overlay", "Banner Only", "Disabled" ]
+options = ["Open Overlay", "Banner Only", "Disabled"]
 default = "Open Overlay"
 
 [[manifest.config_options]]
@@ -71,7 +74,12 @@ id = "overlay_hotkey"
 name = "Overlay Hotkey"
 description = "Controller/keyboard shortcut used to open or close the RetroAchievements overlay (D-Up is 'I' on keyboard)."
 type = "Enum"
-options = [ "D-Up (I key)", "L + D-Up (E+I)", "L + Z (E+Q)", "L + R + D-Up (E+R+I)" ]
+options = [
+    "D-Up (I key)",
+    "L + D-Up (E+I)",
+    "L + Z (E+Q)",
+    "L + R + D-Up (E+R+I)",
+]
 default = "D-Up (I key)"
 
 [[manifest.config_options]]
@@ -79,7 +87,7 @@ id = "toast_position"
 name = "Toast Position"
 description = "Screen corner where achievement unlock and status popups appear."
 type = "Enum"
-options = [ "Top-Right", "Top-Left", "Bottom-Right", "Bottom-Left" ]
+options = ["Top-Right", "Top-Left", "Bottom-Right", "Bottom-Left"]
 default = "Top-Right"
 
 [[manifest.config_options]]
@@ -99,7 +107,7 @@ id = "show_game_load_banner"
 name = "Show Game Load Banner"
 description = "Show a summary popup when the Banjo-Kazooie RetroAchievements set finishes loading."
 type = "Enum"
-options = [ "Enabled", "Disabled" ]
+options = ["Enabled", "Disabled"]
 default = "Enabled"
 
 [[manifest.config_options]]
@@ -107,7 +115,7 @@ id = "show_challenge_indicators"
 name = "Challenge Indicators"
 description = "Display badge icons while timed or no-hit challenge achievements are active."
 type = "Enum"
-options = [ "Enabled", "Disabled" ]
+options = ["Enabled", "Disabled"]
 default = "Enabled"
 
 [[manifest.config_options]]
@@ -115,7 +123,7 @@ id = "show_progress_indicators"
 name = "Progress Indicators"
 description = "Display a live progress tracker when a measured achievement increments."
 type = "Enum"
-options = [ "Enabled", "Disabled" ]
+options = ["Enabled", "Disabled"]
 default = "Enabled"
 
 [[manifest.config_options]]
@@ -123,7 +131,7 @@ id = "show_rich_presence_hud"
 name = "Rich Presence HUD"
 description = "Show a compact Rich Presence status bar on screen during gameplay."
 type = "Enum"
-options = [ "Disabled", "Top-Left", "Bottom-Left" ]
+options = ["Disabled", "Top-Left", "Bottom-Left"]
 default = "Disabled"
 
 [[manifest.config_options]]
@@ -131,7 +139,7 @@ id = "unlock_sound"
 name = "Unlock Sound"
 description = "Sound effect played when you unlock a RetroAchievement."
 type = "Enum"
-options = [ "Jiggy Fanfare", "Note Chime", "Jinjo Chime", "Silent" ]
+options = ["Jiggy Fanfare", "Note Chime", "Jinjo Chime", "Silent"]
 default = "Jiggy Fanfare"
 
 [[manifest.config_options]]
@@ -139,7 +147,7 @@ id = "encore_mode"
 name = "Encore Mode"
 description = "Re-evaluate already unlocked achievements locally each session without altering server progress."
 type = "Enum"
-options = [ "Disabled", "Enabled" ]
+options = ["Disabled", "Enabled"]
 default = "Disabled"
 
 [[manifest.config_options]]
@@ -147,13 +155,21 @@ id = "show_unofficial"
 name = "Show Unofficial Achievements"
 description = "Include unofficial achievements when evaluating and browsing the set."
 type = "Enum"
-options = [ "Disabled", "Enabled" ]
+options = ["Disabled", "Enabled"]
 default = "Disabled"
+
+[[manifest.config_options]]
+id = "offline_mode"
+name = "Offline Mode & Sync"
+description = "Cache the Banjo-Kazooie set for offline Casual Mode play and sync queued softcore unlocks when reconnected."
+type = "Enum"
+options = ["Enabled", "Disabled"]
+default = "Enabled"
 
 [[manifest.config_options]]
 id = "debug_logging"
 name = "Verbose Logging"
 description = "Write detailed rcheevos and HTTP diagnostic messages to console/stderr."
 type = "Enum"
-options = [ "Disabled", "Enabled" ]
+options = ["Disabled", "Enabled"]
 default = "Disabled"
